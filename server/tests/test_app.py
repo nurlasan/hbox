@@ -536,12 +536,14 @@ def test_live_stream(site, monkeypatch):
     assert site.get("/hbox/v1/config", headers=AUTH).json()["live"] is True
     assert key in site.get("/hbox/admin/device/cafe-1", auth=ADMIN).text
     assert site.get(url, params={"key": key}).status_code == 503  # ещё ничего не прислало
+    assert 'class="live"' not in site.get("/hbox/admin/", auth=ADMIN).text
     # живые куски без total; второй обрывается посреди кадра
     data = mp3_frames(30)
     live = "cafe-1_20261110_090000.mp3"
     for a, b in ((0, 5000), (5000, 9000)):
         r = site.put(f"/hbox/v1/files/{live}", params={"offset": a}, content=data[a:b], headers=AUTH)
         assert r.json() == {"size": b, "done": False}
+    assert 'class="live"' in site.get("/hbox/admin/", auth=ADMIN).text  # на сайте значок LIVE
     got = site.get(url, params={"key": key}).content
     assert got == data[:9000 // 417 * 417]  # только целые кадры
     assert site.get(url, headers={"Authorization": f"Bearer {key}"}).status_code == 200

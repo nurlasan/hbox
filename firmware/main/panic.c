@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <esp_attr.h>
-#include <esp_cpu.h>
+#include <esp_cpu_utils.h>
 #include <esp_debug_helpers.h>
 #include <esp_memory_utils.h>
 #include <esp_private/panic_internal.h>

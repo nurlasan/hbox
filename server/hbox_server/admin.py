@@ -145,7 +145,7 @@ def firmware_box(dev: str, d: dict, rels: list[dict]) -> str:
 
 STYLE = """
 :root{--bg:#f4f5f7;--card:#fff;--line:#e4e6ea;--text:#1d1f23;--muted:#6b7280;--accent:#2563eb;
---ok:#16a34a;--bad:#dc2626;--rec:#ef4444;--chip:#eef1f5;--off:#cfd4dc;--warn:#d97706}
+--live:#7c3aed;--ok:#16a34a;--bad:#dc2626;--rec:#ef4444;--chip:#eef1f5;--off:#cfd4dc;--warn:#d97706}
 @media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#181b21;--line:#2a2f38;--text:#e6e8eb;
 --muted:#9aa3af;--accent:#60a5fa;--ok:#22c55e;--bad:#f87171;--chip:#232831;--off:#3a404a}}
 *{box-sizing:border-box}
@@ -180,7 +180,13 @@ color:var(--rec);border:1.5px solid var(--rec);border-radius:8px;padding:2px 9px
 .rec.idle{color:var(--muted);border-color:var(--off)} .rec.idle i{background:var(--off);animation:none}
 @keyframes pulse{0%,100%{opacity:1;transform:scale(1);box-shadow:0 0 0 0 rgba(239,68,68,.55)}
 50%{opacity:.35;transform:scale(.8);box-shadow:0 0 0 6px rgba(239,68,68,0)}}
-@media (prefers-reduced-motion:reduce){.rec i{animation:none}}
+.live{display:inline-flex;align-items:center;gap:5px;font-weight:750;font-size:13px;letter-spacing:.06em;
+color:#fff;background:var(--live);border-radius:8px;padding:3px 9px}
+.live svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+.live svg .w1{animation:wave 1.6s ease-in-out infinite} .live svg .w2{animation:wave 1.6s ease-in-out .3s infinite}
+.live small{font-weight:600;letter-spacing:0;opacity:.9}
+@keyframes wave{0%,100%{opacity:1}50%{opacity:.25}}
+@media (prefers-reduced-motion:reduce){.rec i,.live svg path{animation:none}}
 .tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:0 0 16px;overflow-x:auto}
 .tab{padding:8px 14px;border-bottom:2px solid transparent;color:var(--muted);white-space:nowrap}
 .tab:hover{color:var(--text);text-decoration:none} .tab.on{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
@@ -393,6 +399,10 @@ def traffic_line(d: dict, now: float) -> str:
 
 ICON_FILE = ('<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/>'
              '<path d="M14 3v5h5"/></svg>')
+# антенна с волнами — живой поток
+ICON_LIVE = ('<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2" fill="currentColor"/>'
+             '<path class="w1" d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7"/>'
+             '<path class="w2" d="M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8"/></svg>')
 ICON_WAVE = '<svg viewBox="0 0 24 24"><path d="M3 12h3l3-7 4 14 3-9 2 2h3"/></svg>'
 ICON_NET = '<svg viewBox="0 0 24 24"><path d="M7 20V5M3 9l4-4 4 4M17 4v15M13 15l4 4 4-4"/></svg>'
 ICON_SD = '<svg viewBox="0 0 22 26"><path d="M7 1h13v24H2V6z"/><path d="M8 5v4M11 5v4M14 5v4M17 5v4"/></svg>'
@@ -423,6 +433,10 @@ def device_card(dev: str, d: dict, now: float) -> str:
     else:
         sd = f'<div class="sd">{ICON_SD}<span class="small">{"нет SD-карты" if "sd_total" in st else "SD: нет данных"}</span></div>'
     sched = "по расписанию" if d.get("schedule") else "круглосуточно"
+    if d.get("stream_key") and stream.on_air(dev, _core().DATA):
+        n = stream.listeners.get(dev, 0)
+        rec += (f'<span class="live" title="бокс досылает живой звук; слушают сейчас: {n}">{ICON_LIVE}LIVE'
+                + (f" <small>· {n}</small>" if n else "") + "</span>")
     last = (f'<div class="last">{player(dev, days[0][0], today[0][0])}</div>' if today
             else '<div class="small">файлов за сегодня нет</div>')
     return (

@@ -179,6 +179,28 @@ def icy_headers(dev: str, d: dict) -> dict:
             "ice-audio-info": f"ice-samplerate=44100;ice-bitrate={kbps};ice-channels=1"}
 
 
+# сколько сейчас слушают поток каждого устройства (для сайта)
+listeners: dict[str, int] = {}
+
+
+async def counted(dev: str, gen):
+    listeners[dev] = listeners.get(dev, 0) + 1
+    try:
+        async for b in gen:
+            yield b
+    finally:
+        listeners[dev] -= 1
+
+
+def on_air(dev: str, data: Path) -> bool:
+    """устройство сейчас досылает живой звук: последний кусок свежий"""
+    files = _live_files(dev, data)
+    try:
+        return bool(files) and time.time() - files[-1].stat().st_mtime <= FRESH_S
+    except FileNotFoundError:
+        return False
+
+
 def make_handler(data_dir):
     async def stream(request: Request):
         file = request.path_params["file"]
@@ -189,12 +211,12 @@ def make_handler(data_dir):
             return JSONResponse({"error": "bad key"}, status_code=401)
         data = data_dir()
         files = _live_files(dev, data)
-        if not files or time.time() - files[-1].stat().st_mtime > FRESH_S:
+        if not on_air(dev, data):
             return JSONResponse({"error": "device is not streaming now"}, status_code=503)
         headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no", **icy_headers(dev, d)}
         if request.method == "HEAD":
             return Response(media_type="audio/mpeg", headers=headers)
-        body = chunks(dev, data)
+        body = counted(dev, chunks(dev, data))
         if request.headers.get("icy-metadata", "").strip() == "1":
             headers["icy-metaint"] = str(METAINT)
             body = with_meta(body, dev, METAINT)
