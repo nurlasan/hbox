@@ -175,6 +175,14 @@ def update(dev: str, **fields):
         save(devs)
 
 
+def remove(dev: str):
+    """Убрать устройство: токен и ключ потока перестают работать; записи на сервере не трогаем."""
+    with _lock:
+        devs = load()
+        if devs.pop(dev, None) is not None:
+            save(devs)
+
+
 def report(dev: str, status: dict):
     """Состояние, которое устройство прислало с запросом настроек."""
     from . import hours
@@ -198,7 +206,8 @@ def traffic(dev: str, nbytes: int, secs: float, now: float | None = None):
         devs = load()
         if dev not in devs:
             return
-        tr = devs[dev].setdefault("traffic", {"total": 0})
+        # null в devices.json (сброс вручную) — как пустой счётчик, иначе приём файла падает с 500
+        tr = devs[dev]["traffic"] = devs[dev].get("traffic") or {"total": 0}
         if tr.get("day") != day:
             tr.update(day=day, today=0, today_s=0.0)
         if tr.get("month") != month:

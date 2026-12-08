@@ -386,6 +386,9 @@ static struct {
 	bool due;
 } ota;
 static int64_t ota_retry_at;
+/* форматирование карты с сайта: id команды (due) и id с карты (что уже сделано) */
+static char fmt_due[12], fmt_done[12];
+static bool fmt_read;
 /* версия, которая не запустилась и откатилась загрузчиком, — её не ставим снова */
 static char fw_bad[33];
 
@@ -625,6 +628,15 @@ static int fetch_config(void)
 		 (unsigned long)stats.sent_files, (unsigned long)stats.kbps10 / 10,
 		 esp_timer_get_time() / 60000000, (int)esp_reset_reason(), (unsigned long)sd_free,
 		 (unsigned long)sd_total, (unsigned long)pending_mb, fw_version(), fw_bad, op, imei);
+	if (!fmt_read) {
+		fmt_read = store_format_id(fmt_done, sizeof(fmt_done));
+		url_safe(fmt_done);
+	}
+	if (fmt_done[0]) {
+		size_t n = strlen(path);
+
+		snprintf(path + n, sizeof(path) - n, "&sd_fmt=%s", fmt_done);
+	}
 	code = http("GET", path, NULL, 0, 0);
 
 	if (code != 200) {
@@ -663,6 +675,9 @@ static int fetch_config(void)
 	if (live_on != (json_bool("live", 0) == 1)) {
 		live_on = !live_on;
 		printf("HBOX UP live stream %s\n", live_on ? "on" : "off");
+	}
+	if (!json_str("format_sd", fmt_due, sizeof(fmt_due)) || !strcmp(fmt_due, fmt_done)) {
+		fmt_due[0] = '\0';
 	}
 	if (memcmp(&s, cfg, sizeof(s)) != 0) {
 		*cfg = s;
@@ -1030,6 +1045,16 @@ static void task(void *arg)
 		if (ota.due) {
 			ota_run(); /* вернулась — не вышло, следующая попытка через OTA_RETRY_US */
 			continue;
+		}
+		if (fmt_due[0]) {
+			/* стереть карту по команде с сайта; на карте останется id — сервер по нему снимет команду */
+			set_state("format");
+			if (store_format(fmt_due)) {
+				printf("HBOX UP SD formatted by server, restarting\n");
+				vTaskDelay(pdMS_TO_TICKS(500));
+				esp_restart();
+			}
+			fmt_due[0] = '\0'; /* не вышло — повторим со следующими настройками */
 		}
 
 		/* сначала живой звук, очередь — когда он догнан */

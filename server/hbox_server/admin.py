@@ -525,7 +525,7 @@ async def device(request: Request):
         f'{" checked" if d.get("schedule") else ""}> писать только в часы работы</label>'
         f'<table style="width:auto">{rows}</table><p class="muted">Пустая строка — в этот день не писать. '
         f"23:00-02:00 — через полночь. Новые настройки — с начала следующего файла.</p>"
-        f"<button>Сохранить</button></form>")
+        f"<button>Сохранить</button></form>" + danger_box(dev, d))
     state = (
         f'<div class="grid">{device_card(dev, d, time.time())}'
         f'<div class="box" style="margin:0"><h2 style="margin-top:0">Подробно</h2>'
@@ -688,6 +688,56 @@ async def skip_queue(request: Request):
     return RedirectResponse(f"{BASE}/device/{dev}", 303)
 
 
+def danger_box(dev: str, d: dict) -> str:
+    """Форматирование SD-карты на боксе и удаление устройства с сайта."""
+    act = f"{BASE}/device/{esc(dev)}"
+    fmt, done = d.get("format_sd"), d.get("format_sd_done")
+    if fmt:
+        fstate = (f'<p>Ждёт бокс: отформатирует карту при следующей связи (команда {local(fmt["at"])}). '
+                  f'<form method="post" action="{act}/format/off" style="display:inline"><button>Отменить</button>'
+                  "</form></p>")
+    else:
+        fstate = (f'<form method="post" action="{act}/format" onsubmit="return confirm(\'Стереть всё на SD-карте '
+                  f'{esc(dev)}? Записи, которые ещё не ушли на сервер, пропадут.\')"><button>Форматировать SD-карту'
+                  '</button> <span class="muted">бокс остановит запись, отформатирует карту и перезагрузится</span>'
+                  "</form>")
+    if done:
+        fstate += f'<p class="muted">Отформатирована {local(done["at"])}</p>'
+    return (f'<div class="box"><h2>Обслуживание</h2>{fstate}'
+            f'<form method="post" action="{act}/delete" onsubmit="return confirm(\'Удалить {esc(dev)} с сайта? '
+            'Токен платы перестанет работать; записи на сервере останутся.\')"><button>Удалить устройство</button> '
+            '<span class="muted">записи на сервере остаются; чтобы вернуть плату — принять её заново по заявке'
+            "</span></form></div>")
+
+
+@guarded
+async def format_sd(request: Request):
+    dev = request.path_params["dev"]
+    if dev not in devices.load():
+        return Response("Нет такого устройства", 404)
+    devices.update(dev, format_sd={"id": secrets.token_hex(4), "at": int(time.time())})
+    return RedirectResponse(f"{BASE}/device/{dev}?tab=settings", 303)
+
+
+@guarded
+async def format_sd_off(request: Request):
+    dev = request.path_params["dev"]
+    if dev not in devices.load():
+        return Response("Нет такого устройства", 404)
+    devices.update(dev, format_sd=None)
+    return RedirectResponse(f"{BASE}/device/{dev}?tab=settings", 303)
+
+
+@guarded
+async def delete_device(request: Request):
+    dev = request.path_params["dev"]
+    if dev not in devices.load():
+        return Response("Нет такого устройства", 404)
+    devices.remove(dev)
+    log.info("device %s removed from the site", dev)
+    return RedirectResponse(f"{BASE}/", 303)
+
+
 def stream_box(dev: str, d: dict) -> str:
     """Живой поток: ссылка с ключом для внешних систем, сменить / выключить."""
     act = f"{BASE}/device/{esc(dev)}/stream"
@@ -775,6 +825,9 @@ routes = [
     Route("/device/{dev}", device_save, methods=["POST"]),
     Route("/device/{dev}/firmware", firmware_upload, methods=["POST"]),
     Route("/device/{dev}/skip", skip_queue, methods=["POST"]),
+    Route("/device/{dev}/format", format_sd, methods=["POST"]),
+    Route("/device/{dev}/format/off", format_sd_off, methods=["POST"]),
+    Route("/device/{dev}/delete", delete_device, methods=["POST"]),
     Route("/device/{dev}/stream", stream_on, methods=["POST"]),
     Route("/device/{dev}/stream/off", stream_off, methods=["POST"]),
     Route("/token/{dev}.bat", token_bat),

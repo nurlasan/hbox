@@ -53,3 +53,8 @@ uint32_t store_pending(void);
 /* Для сайта, МБ: свободно и всего на карте (0 — карты нет), объём неотправленного. */
 void store_space(uint32_t *free_mb, uint32_t *total_mb, uint32_t *pending_mb);
 uint32_t store_dropped(void);
+/* Стереть карту (FAT заново) по команде с сайта и записать на неё id команды. Запись останавливается;
+ * при успехе дальше — только перезагрузка (true), при ошибке запись продолжается (false). */
+bool store_format(const char *id);
+/* id последнего форматирования с сайта (файл на карте) или ""; false — карты нет, спросить позже */
+bool store_format_id(char *out, size_t cap);

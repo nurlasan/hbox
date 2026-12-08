@@ -297,6 +297,13 @@ async def config(request: Request):
         answer["live"] = True  # досылать текущий файл во время записи — для живого потока
     if d.get("route") in devices.ROUTES:
         answer["route"] = d["route"]
+    # форматирование карты с сайта: бокс сообщает sd_fmt=<id> с карты, когда сделал
+    fmt = d.get("format_sd")
+    if fmt and request.query_params.get("sd_fmt") == fmt["id"]:
+        devices.update(dev, format_sd=None, format_sd_done={"id": fmt["id"], "at": int(time.time())})
+        log.info("%s: SD formatted", dev)
+    elif fmt:
+        answer["format_sd"] = fmt["id"]
     ota = d.get("ota")
     if ota and status.get("fw") == ota["version"]:
         # встала — снять назначение, иначе после прошивки по USB другой версии сервер вернул бы эту

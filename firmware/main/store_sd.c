@@ -90,6 +90,9 @@ static char drv[8];
 /* последняя ошибка карты: после неё новый файл — не раньше чем через FAIL_PAUSE_US */
 static volatile int64_t failed_us;
 #define FAIL_PAUSE_US 10000000LL
+/* форматирование: writer больше ничего не пишет (busy — посреди операции) */
+static volatile bool halted, busy;
+#define FORMAT_ID MOUNT "/hbox_fmt.txt"
 /* FAT пишет размер файла в каталог только при fsync/закрытии: без этого при выключении пропал бы час */
 #define SYNC_EVERY_US 4000000LL /* и для живого потока: дальше этого места uplink файл не читает */
 /* запись: копится по STAGE_BYTES и одним куском уходит в кольцо */
@@ -353,6 +356,12 @@ static void writer(void *arg)
 		struct store_file *f = op->f;
 		size_t n = len - sizeof(*op);
 
+		busy = true;
+		if (halted) {
+			/* карту форматируют: открытый файл уже не её — данные отбрасываем, дальше перезагрузка */
+			out = NULL;
+			op->type = 0xff;
+		}
 		switch (op->type) {
 		case OP_CREATE:
 			prune_sent();
@@ -433,6 +442,7 @@ static void writer(void *arg)
 			break;
 		}
 		vRingbufferReturnItem(ring, op);
+		busy = false;
 	}
 }
 
@@ -778,4 +788,56 @@ void store_space(uint32_t *free_mb, uint32_t *total_mb, uint32_t *pending_mb)
 uint32_t store_dropped(void)
 {
 	return dropped;
+}
+
+bool store_format(const char *id)
+{
+	esp_err_t err;
+	FILE *fp;
+
+	if (!card) {
+		return false;
+	}
+	halted = true;
+	/* writer доделывает текущую операцию (не дольше 2 с — как send_op), остальное отбросит */
+	for (int i = 0; i < 40 && busy; i++) {
+		vTaskDelay(pdMS_TO_TICKS(50));
+	}
+	xSemaphoreTake(lock, portMAX_DELAY);
+	if (rd) {
+		fclose(rd);
+		rd = NULL;
+		rd_f = NULL;
+	}
+	printf("HBOX SD formatting (%s)...\n", id);
+	err = esp_vfs_fat_sdcard_format(MOUNT, card);
+	if (err == ESP_OK) {
+		mkdir(SD_DIR, 0775);
+		fp = fopen(FORMAT_ID, "w");
+		if (!fp || fputs(id, fp) < 0 || fclose(fp)) {
+			err = ESP_FAIL;
+		}
+	}
+	xSemaphoreGive(lock);
+	printf("HBOX SD format %s\n", err == ESP_OK ? "done" : esp_err_to_name(err));
+	if (err != ESP_OK) {
+		halted = false; /* карта, может, и не стёрлась — пусть запись идёт, команда повторится */
+	}
+	return err == ESP_OK;
+}
+
+bool store_format_id(char *out, size_t cap)
+{
+	FILE *fp = card ? fopen(FORMAT_ID, "r") : NULL;
+	size_t n = 0;
+
+	if (fp) {
+		n = fread(out, 1, cap - 1, fp);
+		fclose(fp);
+	}
+	out[n] = '\0';
+	while (n && (out[n - 1] == '\n' || out[n - 1] == '\r')) {
+		out[--n] = '\0';
+	}
+	return card != NULL;
 }

@@ -4,9 +4,13 @@
 в DATA/.partial/<устройство>/<имя>.part и растёт. Поток отдаёт его хвост по мере роста; когда начинается
 новый час — переходит на следующий файл. MP3 без заголовков (shine) — кадры просто идут подряд.
 
-    GET /hbox/v1/stream/<устройство>.mp3?key=<ключ>   (или Authorization: Bearer <ключ>)
+    GET /hbox/v1/stream/<устройство>.mp3?key=<ключ>   (или Authorization: Bearer <ключ>; можно без .mp3)
     → 200 audio/mpeg, поток не кончается, пока идут данные
     → 401 неверный ключ, 503 устройство сейчас не присылает звук
+
+Как у Icecast: заголовки icy-* (имя, битрейт, частота, каналы), HEAD — только заголовки; с запросом
+Icy-MetaData: 1 — icy-metaint и блок метаданных через каждые METAINT байт звука (в первом
+StreamTitle='<устройство>', дальше пустые).
 
 Ключ — devices[<устройство>]["stream_key"], выдаётся и меняется на сайте.
 """
@@ -17,7 +21,7 @@ import time
 from pathlib import Path
 
 from starlette.requests import Request
-from starlette.responses import JSONResponse, StreamingResponse
+from starlette.responses import JSONResponse, Response, StreamingResponse
 
 from . import devices
 
@@ -31,6 +35,8 @@ FRESH_S = 60
 SWITCH_S = 20
 POLL_S = 1.0
 READ_MAX = 64 * 1024
+# метаданные Icecast: через столько байт звука (как у Icecast по умолчанию)
+METAINT = 16000
 
 # MPEG-1 / MPEG-2 Layer III
 _KBPS = ((0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0),
@@ -143,6 +149,36 @@ async def chunks(dev: str, data: Path):
         await asyncio.sleep(POLL_S)
 
 
+def meta_block(title: str) -> bytes:
+    """блок метаданных ICY: байт длины (в 16-байтных долях) и текст, добитый нулями; пустой — один нулевой байт"""
+    if not title:
+        return b"\0"
+    t = "StreamTitle='" + title.replace("'", "") + "';"
+    b = t.encode()
+    n = -(-len(b) // 16)
+    return bytes([n]) + b.ljust(n * 16, b"\0")
+
+
+async def with_meta(gen, title: str, metaint: int = METAINT):
+    """звук с вставленными блоками метаданных ICY через каждые metaint байт"""
+    left = metaint
+    async for b in gen:
+        while b:
+            n = min(left, len(b))
+            yield b[:n]
+            b, left = b[n:], left - n
+            if not left:
+                yield meta_block(title)
+                title, left = "", metaint
+
+
+def icy_headers(dev: str, d: dict) -> dict:
+    kbps = d.get("bitrate", 128000) // 1000
+    return {"icy-name": dev, "icy-description": f"Hbox {dev}", "icy-genre": "live",
+            "icy-br": str(kbps), "icy-sr": "44100", "icy-channels": "1", "icy-pub": "0",
+            "ice-audio-info": f"ice-samplerate=44100;ice-bitrate={kbps};ice-channels=1"}
+
+
 def make_handler(data_dir):
     async def stream(request: Request):
         file = request.path_params["file"]
@@ -155,6 +191,12 @@ def make_handler(data_dir):
         files = _live_files(dev, data)
         if not files or time.time() - files[-1].stat().st_mtime > FRESH_S:
             return JSONResponse({"error": "device is not streaming now"}, status_code=503)
-        return StreamingResponse(chunks(dev, data), media_type="audio/mpeg",
-                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+        headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no", **icy_headers(dev, d)}
+        if request.method == "HEAD":
+            return Response(media_type="audio/mpeg", headers=headers)
+        body = chunks(dev, data)
+        if request.headers.get("icy-metadata", "").strip() == "1":
+            headers["icy-metaint"] = str(METAINT)
+            body = with_meta(body, dev, METAINT)
+        return StreamingResponse(body, media_type="audio/mpeg", headers=headers)
     return stream

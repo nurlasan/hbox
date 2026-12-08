@@ -312,6 +312,10 @@ def test_traffic_and_operator(site):
     devices.traffic("cafe-1", 1000, 1.0, now=time.time() + 86400 * 40)
     tr = devices.load()["cafe-1"]["traffic"]
     assert tr["today"] == tr["this_month"] == 1000 and tr["total"] == len(data) + 1000
+    # счётчик сброшен в null прямо в devices.json — приём файла не падает
+    devices.update("cafe-1", traffic=None)
+    devices.traffic("cafe-1", 500, 0.5)
+    assert devices.load()["cafe-1"]["traffic"]["total"] == 500
     site.get("/hbox/v1/config?pending=1&op=bad%20op%22", headers=AUTH)
     assert "op" not in devices.load()["cafe-1"]["status"]
 
@@ -529,6 +533,23 @@ def test_live_stream(site, monkeypatch):
     got = site.get(url, params={"key": key}).content
     assert got == data[:9000 // 417 * 417]  # только целые кадры
     assert site.get(url, headers={"Authorization": f"Bearer {key}"}).status_code == 200
+    # как у Icecast: точка без .mp3, заголовки icy-*, HEAD, метаданные по Icy-MetaData: 1
+    monkeypatch.setattr(stream, "METAINT", 1000)
+    r = site.head("/hbox/v1/stream/cafe-1", params={"key": key})
+    assert r.status_code == 200 and r.content == b"" and r.headers["content-type"] == "audio/mpeg"
+    assert r.headers["icy-br"] == "128" and r.headers["icy-sr"] == "44100" and r.headers["icy-channels"] == "1"
+    assert r.headers["icy-name"] == "cafe-1" and "icy-metaint" not in r.headers
+    r = site.get("/hbox/v1/stream/cafe-1", params={"key": key}, headers={"Icy-MetaData": "1"})
+    assert r.headers["icy-metaint"] == "1000"
+    audio, meta, b = b"", [], r.content
+    while b:
+        audio, b = audio + b[:1000], b[1000:]
+        if b:
+            n = b[0] * 16
+            meta.append(b[1:1 + n].rstrip(b"\0"))
+            b = b[1 + n:]
+    assert audio == data[:9000 // 417 * 417]
+    assert meta[0] == b"StreamTitle='cafe-1';" and set(meta[1:]) == {b""}
     # конец часа: устройство дошлёт файл обычным образом
     r = put(site, data[9000:], 9000, len(data), zlib.crc32(data), name=live)
     assert r.json() == {"size": len(data), "done": True}
@@ -547,3 +568,33 @@ def test_sim_page(client):
     r = client.get("/sim")
     assert r.status_code == 200 and "Hbox — симулятор" in r.text
     assert client.get("/sim/lame.min.js").text.startswith("function lamejs")
+
+
+def test_format_sd_and_delete(site):
+    """Форматирование карты: команда в /config, пока бокс не сообщит sd_fmt; удаление — записи остаются."""
+    dev = "/hbox/admin/device/cafe-1"
+    assert "format_sd" not in site.get("/hbox/v1/config", headers=AUTH).json()
+    site.post(f"{dev}/format", headers=SITE, auth=ADMIN, follow_redirects=False)
+    fid = devices.load()["cafe-1"]["format_sd"]["id"]
+    assert site.get("/hbox/v1/config", headers=AUTH).json()["format_sd"] == fid
+    assert "Ждёт бокс" in site.get(dev, params={"tab": "settings"}, auth=ADMIN).text
+    # бокс с картой от прошлого форматирования — команда остаётся
+    assert site.get("/hbox/v1/config", params={"sd_fmt": "00000000"}, headers=AUTH).json()["format_sd"] == fid
+    assert "format_sd" not in site.get("/hbox/v1/config", params={"sd_fmt": fid}, headers=AUTH).json()
+    d = devices.load()["cafe-1"]
+    assert d["format_sd"] is None and d["format_sd_done"]["id"] == fid
+    assert "Отформатирована" in site.get(dev, params={"tab": "settings"}, auth=ADMIN).text
+    # отмена до того, как бокс взял
+    site.post(f"{dev}/format", headers=SITE, auth=ADMIN, follow_redirects=False)
+    site.post(f"{dev}/format/off", headers=SITE, auth=ADMIN, follow_redirects=False)
+    assert "format_sd" not in site.get("/hbox/v1/config", headers=AUTH).json()
+    # удаление: токен не работает, файлы на сервере на месте
+    data = os.urandom(1000)
+    put(site, data, 0, len(data), zlib.crc32(data))
+    before = sorted(p.name for p in hbox.DATA.glob("cafe-1/*/*"))
+    assert before
+    r = site.post(f"{dev}/delete", headers=SITE, auth=ADMIN, follow_redirects=False)
+    assert r.status_code == 303 and "cafe-1" not in devices.load()
+    assert site.get("/hbox/v1/config", headers=AUTH).status_code == 401
+    assert sorted(p.name for p in hbox.DATA.glob("cafe-1/*/*")) == before
+    assert site.get(dev, auth=ADMIN).status_code == 404
