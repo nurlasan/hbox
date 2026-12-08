@@ -97,6 +97,10 @@ def health(dev: str, d: dict, now: float) -> tuple[list[str], list[str]]:
     ota = d.get("ota")
     if ota and st.get("fw_bad") == ota["version"]:
         problems.append(f"прошивка {ota['version']} не запустилась, работает {st.get('fw', '?')}")
+    boot = (d.get("boots") or [{}])[-1]
+    if boot.get("panic"):
+        problems.append(f"сбой прошивки перед запуском {local(boot['t'])}: {boot['panic']} "
+                        "(задача-причина-адреса; разбор: addr2line по hbox.elf из релиза)")
     return lines, problems
 
 
@@ -333,7 +337,9 @@ def hours_box(dev: str, d: dict, now: float) -> str:
     boots = d.get("boots", [])[-10:]
     if boots:
         out.append('<div class="box"><h2 style="margin-top:0">Запуски устройства</h2>' + "".join(
-            f'<div>{local(b["t"])} — {esc(RESETS.get(b.get("reset"), "?"))}</div>' for b in reversed(boots))
+            f'<div>{local(b["t"])} — {esc(RESETS.get(b.get("reset"), "?"))}'
+            + (f' <span class="small muted">стек {esc(b["panic"])}</span>' if b.get("panic") else "") + "</div>"
+            for b in reversed(boots))
             + "</div>")
     out.append('<p class="muted">Время — Алматы. Часы, полученные сервером, — зелёные; после последнего '
                "полученного файла запись ещё на карте устройства. Пропуск между файлами — записи нет: "
@@ -464,10 +470,13 @@ def register_box(devs: dict, now: float) -> str:
         rows.append(
             f'<form class="box" method="post" action="{BASE}/approve">Новая плата: {who}.{was}<br>'
             f'<input type="hidden" name="imei" value="{esc(imei)}">'
-            f'Имя: <input name="name" value="{esc(name)}" pattern="[a-z0-9-]{{1,32}}" required> '
+            f'Имя: <input name="name" value="{esc(name)}" list="devnames" pattern="[a-z0-9-]{{1,32}}" required> '
+            '<label class="small"><input type="checkbox" name="replace"> заменить существующее '
+            '(старая плата отключится, записи и настройки останутся)</label> '
             '<button>Принять</button> '
             f'<button formaction="{BASE}/reject" formnovalidate>Отклонить</button></form>')
-    return ("<h2>Новые платы</h2>" + "".join(rows)) if rows else ""
+    names = "".join(f'<option value="{esc(n)}">' for n in sorted(devs))
+    return (f'<h2>Новые платы</h2><datalist id="devnames">{names}</datalist>' + "".join(rows)) if rows else ""
 
 
 @guarded
@@ -520,7 +529,10 @@ async def device(request: Request):
         f'<form class="box" method="post">'
         f'<label><input type="checkbox" name="record"{" checked" if d.get("record", True) else ""}> '
         f"Запись включена</label><br><br>Формат <select name=\"format\">{fmt}</select> "
-        f'Битрейт <select name="bitrate">{br}</select><br><br>Связь <select name="route">{route}</select>'
+        f'Битрейт <select name="bitrate">{br}</select><br><br>Связь <select name="route">{route}</select><br><br>'
+        f'<label><input type="checkbox" name="archive"{" checked" if d.get("archive", True) else ""}> '
+        "Архив на сервере</label> <span class=\"muted\">выключено — часы остаются на карте бокса (7 дней) "
+        "и уходят только по запросу клиента прямо на его приёмник</span>"
         f'<h2>Расписание (время Алматы)</h2><label><input type="checkbox" name="use_schedule"'
         f'{" checked" if d.get("schedule") else ""}> писать только в часы работы</label>'
         f'<table style="width:auto">{rows}</table><p class="muted">Пустая строка — в этот день не писать. '
@@ -581,7 +593,8 @@ async def device_save(request: Request):
         bitrate = 128000
     route = form.get("route") if form.get("route") in devices.ROUTES else None
     devices.update(dev, record=bool(form.get("record")), format=fmt,
-                   bitrate=bitrate if bitrate in devices.BITRATES else 128000, schedule=schedule, route=route)
+                   bitrate=bitrate if bitrate in devices.BITRATES else 128000, schedule=schedule, route=route,
+                   archive=bool(form.get("archive")))
     return RedirectResponse(f"{BASE}/device/{dev}?msg=saved", 303)
 
 
@@ -753,7 +766,27 @@ def stream_box(dev: str, d: dict) -> str:
             f'<form method="post" action="{act}/off" onsubmit="return confirm(\'Выключить живой поток?\')" '
             'style="display:inline"><button>Выключить</button></form>'
             '<p class="muted">Ключ можно передать и заголовком Authorization: Bearer &lt;ключ&gt;. '
-            "Пока бокс не на связи, ссылка отвечает 503.</p>")
+            "Пока бокс не на связи, ссылка отвечает 503.</p>" + push_line(d))
+
+
+def push_line(d: dict) -> str:
+    """Выдача с бокса прямо на приёмник клиента (push.py): что просили и как идёт."""
+    p = d.get("push")
+    if not p:
+        return ""
+    st = d.get("push_status") or {}
+    st = st if st.get("id") == p["id"] else {}
+    what = []
+    if p["to"]:
+        what.append(f"часы {local(p['from'])} – {local(p['to'])}")
+    if p["live"]:
+        what.append("живой поток")
+    state = {"run": "идёт", "live": "идёт живой поток", "done": "готово", "fail": "ошибка"}.get(
+        st.get("state"), "бокс ещё не взял")
+    more = (f", файлов {st.get('files', 0)}, нет на карте {st.get('missing', 0)}" if st else "") + (
+        f", код {st['err']}" if st.get("err") else "")
+    return (f"<p>Выдача на {esc(p['host'])}:{p['port']}: {esc(', '.join(what))} — {esc(state)}{esc(more)}"
+            f' <span class="muted">(запрос {local(p["created"])})</span></p>')
 
 
 @guarded
@@ -781,7 +814,7 @@ async def approve(request: Request):
     if not DEV_NAME.match(name):
         return page("Ошибка", f'<p>Имя: латиница, цифры, дефис, до 32 символов.</p><p><a href="{BASE}/">назад</a></p>')
     try:
-        devices.approve(imei, name)
+        devices.approve(imei, name, replace=bool(form.get("replace")))
     except ValueError as e:
         return page("Ошибка", f'<p>{esc(e)}</p><p><a href="{BASE}/">назад</a></p>')
     return RedirectResponse(f"{BASE}/", 303)

@@ -10,6 +10,7 @@
          выбрасывается (422, size = N). Когда принято T байт и CRC сошёлся — файл готов.
          Без total и crc — живой кусок файла, который ещё пишется (живой поток).
     GET  /hbox/v1/stream/<устройство>.mp3?key=   → живой поток MP3 (stream.py)
+    /hbox/v1/stream/<устройство>/push?key=       → выдача с бокса прямо на приёмник клиента (push.py)
     GET  /hbox/v1/config?<состояние>             → настройки записи устройства
     GET  /hbox/v1/register?imei=&mac=&fw=        → плата без токена: 202 ждать, 200 {"token"} — приняли на сайте
     POST /hbox/speedtest                         → замер скорости (тело выбрасывается)
@@ -36,7 +37,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route
 
-from . import admin, devices, stream
+from . import admin, archive, devices, push, stream
 
 log = logging.getLogger("hbox")
 
@@ -55,6 +56,7 @@ CHECK_SPREAD = 4
 CHECK_TAIL = 8
 PART_MAX = 1 << 20  # кусок PUT на устройстве
 
+PANIC = re.compile(r"^[A-Za-z0-9_]{1,16}-\d{1,3}(-[0-9a-f]{8}){0,8}$")
 NAME = re.compile(r"^[A-Za-z0-9-]{1,32}_(\d{8})_(\d{6})\.(mp3|m4a)$")
 
 # состояние устройства в запросе настроек (числа; см. firmware/main/uplink.c)
@@ -285,16 +287,27 @@ async def config(request: Request):
         status["op"] = request.query_params["op"].replace("_", " ")
     if devices.IMEI.match(request.query_params.get("imei", "")):
         status["imei"] = request.query_params["imei"]
-    if status:
-        devices.report(dev, status)
+    # сбой прошивки перед этой загрузкой: задача, причина, адреса стека (firmware/main/panic.c)
+    if PANIC.match(request.query_params.get("panic", "")):
+        status["panic"] = request.query_params["panic"]
+    pushed = push.report(request.query_params)
+    if status or pushed:
+        devices.report(dev, status, pushed)
     devices.claimed(dev)
     d = devices.load()[dev]
     record, recheck = devices.recording_now(d)
     answer = {"record": record, "format": d["format"], "bitrate": d["bitrate"],
               "recheck": recheck, "channel": dev,
               "time": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")}
-    if d.get("stream_key"):
+    # архив на нашем сервере выключен — бокс копит часы на карте и отдаёт их только по запросу (push.py)
+    archive = d.get("archive", True)
+    answer["upload"] = archive
+    if d.get("stream_key") and archive:
         answer["live"] = True  # досылать текущий файл во время записи — для живого потока
+    cmd = push.config_fields(d)
+    if cmd:
+        answer.update(cmd)
+        answer["recheck"] = min(recheck, push.RECHECK)
     if d.get("route") in devices.ROUTES:
         answer["route"] = d["route"]
     # форматирование карты с сайта: бокс сообщает sd_fmt=<id> с карты, когда сделал
@@ -415,6 +428,11 @@ API = [
     Route("/register", register, methods=["GET"]),
     Route("/firmware/{name}", firmware_get, methods=["GET"]),
     Route("/stream/{file}", stream.make_handler(lambda: DATA), methods=["GET"]),
+    Route("/stream/{dev}/push", push.api, methods=["GET", "POST", "DELETE"]),
+    Route("/stream/{dev}/hours", archive.hours, methods=["GET"]),
+    Route("/stream/{dev}/status", archive.status, methods=["GET"]),
+    Route("/stream/{dev}/{hour}", archive.hour_mp3, methods=["GET"]),
+    Route("/push/ca", push.ca, methods=["GET"]),
 ]
 # Запасной путь устройства через Cloudflare (hbox.fabtech.uz:443): тоннель пропускает только
 # /hbox/admin*, поэтому то же API ещё и под /hbox/admin/dev/v1 (вход — по токену устройства).

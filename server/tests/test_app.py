@@ -1,6 +1,7 @@
 import os
 import time
 import zlib
+from unittest.mock import ANY
 
 import pytest
 from starlette.testclient import TestClient
@@ -9,6 +10,7 @@ from hbox_server import app as hbox
 
 NAME = "cafe-1_20261110_090000.mp3"
 AUTH = {"Authorization": "Bearer t1"}
+AUTH2 = {"Authorization": "Bearer t2"}
 
 
 @pytest.fixture
@@ -490,6 +492,16 @@ def test_register_by_imei(site):
     site.post("/hbox/admin/approve", data={"imei": q["imei"], "name": "hbox-1"}, headers=SITE, auth=ADMIN)
     assert site.get("/hbox/v1/register", params=q).json()["token"] != token
     assert site.get("/hbox/v1/config", headers=auth).status_code == 401
+    # замена: другая плата занимает имя cafe-1 — настройки остаются, старый токен больше не работает
+    new = {**q, "imei": "869999999999998", "mac": "a0b1c2d3e4f6"}
+    devices.update("cafe-1", bitrate=64000)
+    site.get("/hbox/v1/register", params=new)
+    site.post("/hbox/admin/approve", data={"imei": new["imei"], "name": "cafe-1", "replace": "on"},
+              headers=SITE, auth=ADMIN)
+    t2 = site.get("/hbox/v1/register", params=new).json()["token"]
+    assert devices.load()["cafe-1"]["imei"] == new["imei"] and devices.load()["cafe-1"]["bitrate"] == 64000
+    assert site.get("/hbox/v1/config", headers=AUTH).status_code == 401
+    assert site.get("/hbox/v1/config", headers={"Authorization": f"Bearer {t2}"}).json()["channel"] == "cafe-1"
     # отклонить
     site.get("/hbox/v1/register", params={**q, "imei": "869999999999999"})
     site.post("/hbox/admin/reject", data={"imei": "869999999999999"}, headers=SITE, auth=ADMIN)
@@ -570,6 +582,61 @@ def test_sim_page(client):
     assert client.get("/sim/lame.min.js").text.startswith("function lamejs")
 
 
+def test_push_to_client_receiver(site):
+    """Выдача с бокса прямо на приёмник клиента: запрос по ключу, команда в /config, ход от бокса."""
+    from hbox_server import push
+    site.post("/hbox/admin/device/cafe-1/stream", headers=SITE, auth=ADMIN, follow_redirects=False)
+    key = {"Authorization": f"Bearer {devices.load()['cafe-1']['stream_key']}"}
+    url = "/hbox/v1/stream/cafe-1/push"
+    assert site.get(url).status_code == 401
+    assert site.get(url, headers={"Authorization": "Bearer x"}).status_code == 401
+    now = int(time.time())
+    req = {"url": "https://rx.example.kz:8443/hbox/v1", "token": "rx-token",
+           "from": now - 3 * 3600 + 120, "to": now - 3600}
+    for bad in ({**req, "url": "http://rx.example.kz/"}, {**req, "token": "a b\r\nX: y"},
+                {**req, "from": now - 30 * 86400}, {"url": req["url"], "token": "t"},
+                {**req, "ca": "garbage"}, {**req, "url": "https://rx.example.kz/a?b=c"}):
+        assert site.post(url, json=bad, headers=key).status_code == 400, bad
+    pid = site.post(url, json=req, headers=key).json()["id"]
+    cfg = site.get("/hbox/v1/config", headers=AUTH).json()
+    assert cfg["push"] == pid and cfg["push_host"] == "rx.example.kz" and cfg["push_port"] == 8443
+    assert cfg["push_path"] == "/hbox/v1" and cfg["push_token"] == "rx-token" and cfg["push_live"] is False
+    assert cfg["push_from"] == (now - 3 * 3600 + 120) // 3600 * 3600 and cfg["recheck"] <= push.RECHECK
+    ca = site.get("/hbox/v1/push/ca", headers=AUTH)
+    assert ca.text.startswith("-----BEGIN CERTIFICATE-----") and f"{zlib.crc32(ca.content):08x}" == cfg["push_ca"]
+    assert site.get("/hbox/v1/push/ca", headers=AUTH2).status_code == 404
+    # токен приёмника наружу не отдаётся
+    got = site.get(url, headers=key).json()
+    assert got["request"]["host"] == "rx.example.kz" and "token" not in got["request"] and got["status"] is None
+    site.get("/hbox/v1/config", params={"push": pid, "push_state": "run", "push_files": 1}, headers=AUTH)
+    assert site.get(url, headers=key).json()["status"]["state"] == "run"
+    assert "идёт" in site.get("/hbox/admin/device/cafe-1", auth=ADMIN).text
+    # чужой id (старый запрос) не засчитывается; готово — команда больше не приходит
+    site.get("/hbox/v1/config", params={"push": "deadbeef", "push_state": "done"}, headers=AUTH)
+    assert site.get(url, headers=key).json()["status"]["state"] == "run"
+    cfg = site.get("/hbox/v1/config", params={"push": pid, "push_state": "done", "push_files": 2,
+                                              "push_missing": 1}, headers=AUTH).json()
+    assert "push" not in cfg
+    assert site.get(url, headers=key).json()["status"] == {
+        "id": pid, "state": "done", "files": 2, "missing": 1, "at": ANY}
+    # живой поток идёт, пока не отменят
+    pid = site.post(url, json={"url": "https://rx.example.kz", "token": "t", "live": True}, headers=key).json()["id"]
+    cfg = site.get("/hbox/v1/config", params={"push": pid, "push_state": "done"}, headers=AUTH).json()
+    assert cfg["push"] == pid and cfg["push_live"] is True and cfg["push_port"] == 443 and cfg["push_to"] == 0
+    assert site.delete(url, headers=key).status_code == 200
+    assert "push" not in site.get("/hbox/v1/config", headers=AUTH).json()
+
+
+def test_archive_off(site):
+    assert site.get("/hbox/v1/config", headers=AUTH).json()["upload"] is True
+    site.post("/hbox/admin/device/cafe-1/stream", headers=SITE, auth=ADMIN, follow_redirects=False)
+    assert site.get("/hbox/v1/config", headers=AUTH).json()["live"] is True
+    site.post("/hbox/admin/device/cafe-1", data={"record": "on", "format": "mp3", "bitrate": "128000"},
+              headers=SITE, auth=ADMIN)
+    cfg = site.get("/hbox/v1/config", headers=AUTH).json()
+    assert cfg["upload"] is False and "live" not in cfg  # без архива и поток через наш сервер не идёт
+
+
 def test_format_sd_and_delete(site):
     """Форматирование карты: команда в /config, пока бокс не сообщит sd_fmt; удаление — записи остаются."""
     dev = "/hbox/admin/device/cafe-1"
@@ -598,3 +665,45 @@ def test_format_sd_and_delete(site):
     assert site.get("/hbox/v1/config", headers=AUTH).status_code == 401
     assert sorted(p.name for p in hbox.DATA.glob("cafe-1/*/*")) == before
     assert site.get(dev, auth=ADMIN).status_code == 404
+
+
+def test_panic_report(site):
+    """Сбой прошивки: после загрузки бокс шлёт адреса стека, они попадают в запуск и на сайт."""
+    pan = "uplink-1-42001234-4200abcd-40380000"
+    site.get("/hbox/v1/config", params={"uptime": 0, "reset": 4, "panic": pan}, headers=AUTH)
+    assert devices.load()["cafe-1"]["boots"][-1] == {"t": ANY, "reset": 4, "panic": pan}
+    assert pan in site.get("/hbox/admin/device/cafe-1", auth=ADMIN).text
+    # мусор не сохраняем
+    site.get("/hbox/v1/config", params={"uptime": 0, "reset": 4, "panic": "<b>x"}, headers=AUTH)
+    assert "panic" not in devices.load()["cafe-1"]["status"]
+
+
+def test_archive_api(site):
+    """Архив часов и состояние по ключу потока (для k0belek)."""
+    site.post("/hbox/admin/device/cafe-1/stream", headers=SITE, auth=ADMIN, follow_redirects=False)
+    key = {"Authorization": f"Bearer {devices.load()['cafe-1']['stream_key']}"}
+    assert site.get("/hbox/v1/stream/cafe-1/hours").status_code == 401
+    data = mp3_frames(20)
+    put(site, data, 0, len(data), zlib.crc32(data), name="cafe-1_20261110_090000.mp3")
+    put(site, data, 0, len(data), zlib.crc32(data), name="cafe-1_20261110_093000.mp3")
+    site.put("/hbox/v1/files/cafe-1_20261110_110000.mp3", params={"offset": 0}, content=data[:1000], headers=AUTH)
+    r = site.get("/hbox/v1/stream/cafe-1/hours", params={"from": "2026-11-10T09:00:00Z",
+                                                         "to": "2026-11-10T12:00:00Z"}, headers=key).json()
+    assert r["archive"] is True
+    assert [(h["hour"], h["state"], len(h["files"])) for h in r["hours"]] == [
+        ("2026-11-10T09:00:00Z", "ready", 2), ("2026-11-10T10:00:00Z", "missing", 0),
+        ("2026-11-10T11:00:00Z", "sending", 1)]
+    # час — файлы подряд
+    r = site.get("/hbox/v1/stream/cafe-1/2026111009.mp3", headers=key)
+    assert r.status_code == 200 and r.content == data + data and r.headers["content-type"] == "audio/mpeg"
+    r = site.get("/hbox/v1/stream/cafe-1/2026111011.mp3", headers=key)
+    assert r.status_code == 404 and r.json()["state"] == "sending"
+    assert site.get("/hbox/v1/stream/cafe-1/2026111010.mp3", headers=key).json()["state"] == "missing"
+    assert site.get("/hbox/v1/stream/cafe-1/hours", params={"from": "x"}, headers=key).status_code == 400
+    # состояние
+    site.get("/hbox/v1/config", params={"rec": 1, "csq": 20, "op": "KCELL", "fw": "abc", "uptime": 5}, headers=AUTH)
+    st = site.get("/hbox/v1/stream/cafe-1/status", headers=key).json()
+    assert st["online"] is True and st["recording"] is True and st["signal_csq"] == 20
+    assert st["firmware"] == "abc" and st["last_file_on_server"] == "2026-11-10T09:30:00Z"
+    # живой поток по-прежнему по /stream/<бокс>.mp3 (досылаемый кусок 11:00 свежий — бокс в эфире)
+    assert site.head("/hbox/v1/stream/cafe-1.mp3", headers=key).status_code == 200

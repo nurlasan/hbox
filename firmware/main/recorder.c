@@ -73,7 +73,11 @@ static void task(void *arg)
 
 		if (!f) {
 			if (!record) {
-				vTaskDelay(pdMS_TO_TICKS(1000));
+				/* пауза (расписание, выключено с сайта): микрофон вычитываем впустую — иначе очередь
+				 * DMA переполняется и на сайте растёт счётчик потерь звука (hbox-vgx) */
+				if (mic_read(pcm, FRAME_MAX) != ESP_OK) {
+					vTaskDelay(pdMS_TO_TICKS(1000));
+				}
 				continue;
 			}
 			start_us = esp_timer_get_time();

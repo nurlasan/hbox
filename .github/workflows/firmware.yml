@@ -24,7 +24,7 @@ jobs:
           docker run --rm -v "$PWD:/w" -w /w/firmware -e HBOX_VERSION="${GITHUB_SHA::7}" espressif/idf:v5.5.1 sh -c '
             idf.py set-target esp32s3 build &&
             cp build/bootloader/bootloader.bin build/partition_table/partition-table.bin build/ota_data_initial.bin /w/ &&
-            cp build/hbox.bin /w/hbox.bin'
+            cp build/hbox.bin build/hbox.elf /w/'
           ls -l bootloader.bin partition-table.bin ota_data_initial.bin hbox.bin
 
       - uses: actions/upload-artifact@v4
@@ -47,6 +47,7 @@ jobs:
           cp bootloader.bin partition-table.bin ota_data_initial.bin hbox.bin pcclient/monitor.py pcclient/requirements.txt pkg/
           for f in pcclient/*.bat pcclient/README.txt; do sed 's/\r*$/\r/' "$f" > "pkg/$(basename "$f")"; done
           (cd pkg && zip -q "../hbox-firmware-$V.zip" *)
-          gh release create "fw-$V" hbox.bin "hbox-firmware-$V.zip" --target "$GITHUB_SHA" \
+          # hbox.elf — разобрать адреса сбоя с сайта: addr2line -pfiaC -e hbox.elf <адреса>
+          gh release create "fw-$V" hbox.bin hbox.elf "hbox-firmware-$V.zip" --target "$GITHUB_SHA" \
             --title "$V: $(git log -1 --format=%s)" \
             --notes "Обновление по воздуху: сайт → устройство → Прошивка → Установить. По USB: распаковать zip, esp_flash.bat."

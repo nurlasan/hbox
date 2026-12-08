@@ -26,3 +26,4 @@ deploy/tunnel.env
 data/
 pcclient/sim_data/
 pcclient/sim_state.json
+hbox.env

@@ -38,6 +38,8 @@ bool store_write(struct store_file *f, const void *data, size_t len);
 bool store_pwrite(struct store_file *f, uint32_t offset, const void *data, size_t len);
 /* Файл готов к отправке. */
 void store_close(struct store_file *f);
+/* Сколько байт файла точно уйдёт на карту (то, что не легло после сбоя записи, отброшено). */
+uint32_t store_queued(struct store_file *f);
 
 /* Самый старый готовый к отправке файл или NULL; в info — размер и CRC-32. */
 struct store_file *store_next(struct store_info *info);
@@ -48,6 +50,12 @@ struct store_file *store_live(struct store_info *info);
 size_t store_read(struct store_file *f, uint32_t offset, void *buf, size_t len);
 /* Сервер подтвердил файл целиком — файл помечается отправленным и хранится 7 дней. */
 void store_sent(struct store_file *f);
+/*
+ * Записанный (не тот, что пишется) файл с началом в [from, to), самый ранний, — и отправленный, и нет:
+ * для выдачи по запросу (uplink, push). В info — размер и CRC-32 (считается по карте). Читается
+ * store_read до следующего store_find. NULL — такого на карте нет.
+ */
+struct store_file *store_find(int64_t from, int64_t to, struct store_info *info);
 
 uint32_t store_pending(void);
 /* Для сайта, МБ: свободно и всего на карте (0 — карты нет), объём неотправленного. */

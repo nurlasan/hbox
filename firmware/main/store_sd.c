@@ -70,6 +70,8 @@ struct store_file {
 	/* сколько байт точно на карте (после fsync) — столько можно читать, пока файл пишется */
 	volatile uint32_t synced;
 	uint32_t seq;
+	/* сколько байт ушло писателю (кольцо приняло) — после сбоя записи столько и будет в файле */
+	uint32_t queued;
 };
 
 struct op {
@@ -459,6 +461,9 @@ static bool flush_stage(void)
 	if (stage_len) {
 		stage.op.type = OP_WRITE;
 		ok = send_op(&stage.op, stage_len);
+		if (ok) {
+			stage.op.f->queued += stage_len;
+		}
 		stage_len = 0;
 	}
 	return ok;
@@ -754,6 +759,86 @@ void store_sent(struct store_file *f)
 	xSemaphoreGive(lock);
 }
 
+struct store_file *store_find(int64_t from, int64_t to, struct store_info *info)
+{
+	/* файл, которого нет в таблице (уже отправлен или не наш канал), — описание здесь */
+	static struct store_file found;
+	static FF_DIR dir;
+	static FILINFO fi;
+	struct store_file *f = NULL;
+	char p[PATH_LEN], chan[33], best_chan[33] = "", best_ext[4] = "";
+	int64_t best = 0;
+	uint32_t best_size = 0;
+
+	if (!card) {
+		return NULL;
+	}
+	ff_path(SD_DIR, p, sizeof(p));
+	if (f_opendir(&dir, p) != FR_OK) {
+		return NULL;
+	}
+	while (f_readdir(&dir, &fi) == FR_OK && fi.fname[0]) {
+		const char *rest;
+		int64_t t;
+
+		if (fi.fattrib & AM_DIR) {
+			continue;
+		}
+		t = parse_name(fi.fname, chan, sizeof(chan), &rest);
+		/* только законченные: .part ещё пишется (его отдаёт живой поток) */
+		if (t >= from && t < to && t > 0 && (!best || t < best) && fi.fsize &&
+		    (!strcmp(rest, "mp3") || !strcmp(rest, "m4a"))) {
+			best = t;
+			best_size = fi.fsize;
+			strcpy(best_chan, chan);
+			strcpy(best_ext, rest);
+		}
+	}
+	f_closedir(&dir);
+	if (!best) {
+		return NULL;
+	}
+	xSemaphoreTake(lock, portMAX_DELAY);
+	for (int i = 0; i < FILES_MAX && !f; i++) {
+		struct store_file *e = &files[i];
+
+		if ((e->state == READY || e->state == SENDING) && e->info.start_utc == best &&
+		    !strcmp(e->chan, best_chan) && !strcmp(e->ext, best_ext)) {
+			f = e;
+		}
+	}
+	xSemaphoreGive(lock);
+	if (!f) {
+		if (rd_f == &found) {
+			fclose(rd);
+			rd = NULL;
+			rd_f = NULL;
+		}
+		found = (struct store_file){.state = FREE};
+		strcpy(found.ext, best_ext);
+		strcpy(found.chan, best_chan);
+		found.info = (struct store_info){.start_utc = best, .ext = found.ext, .size = best_size};
+		f = &found;
+	}
+	if (!f->crc_known) {
+		uint32_t crc = 0, off = 0;
+		size_t n;
+
+		while ((n = store_read(f, off, crc_buf, 16384)) > 0) {
+			crc = esp_rom_crc32_le(crc, crc_buf, n);
+			off += n;
+		}
+		if (off != f->info.size) {
+			printf("HBOX SD ERROR read %lu of %lu\n", (unsigned long)off, (unsigned long)f->info.size);
+			return NULL;
+		}
+		f->info.crc = crc;
+		f->crc_known = true;
+	}
+	*info = f->info;
+	return f;
+}
+
 uint32_t store_pending(void)
 {
 	uint32_t n = 0;
@@ -840,4 +925,10 @@ bool store_format_id(char *out, size_t cap)
 		out[--n] = '\0';
 	}
 	return card != NULL;
+}
+
+uint32_t store_queued(struct store_file *f)
+{
+	flush_stage();
+	return f->queued;
 }

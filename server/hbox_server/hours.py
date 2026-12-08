@@ -255,7 +255,10 @@ def boot_seen(d: dict, status: dict, now: float) -> dict | None:
     last = (d.get("boots") or [{}])[-1].get("t")
     if last is not None and abs(t - last) < 180:
         return None
-    return {"t": t, "reset": status.get("reset")}
+    boot = {"t": t, "reset": status.get("reset")}
+    if status.get("panic"):
+        boot["panic"] = status["panic"]
+    return boot
 
 
 def fmt_min(s: float) -> str:

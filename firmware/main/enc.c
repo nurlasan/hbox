@@ -1,5 +1,6 @@
 #include "enc.h"
 
+#include <stdio.h>
 #include <string.h>
 #include <esp_aac_enc.h>
 #include <esp_heap_caps.h>
@@ -136,6 +137,20 @@ void enc_finish(void)
 	}
 	esp_aac_enc_close(aac);
 	heap_caps_free(aac_out);
+	if (!ok) {
+		/* кусок не лёг на карту (она не успела) или кодек сбился: moov — по кадрам, которые целиком
+		 * в файле; хвост недописанного кадра остаётся внутри mdat (на него ничего не ссылается).
+		 * Без этого файл без moov не открывается (hbox-2xf). */
+		uint32_t q = store_queued(file), sum = 0, n = 0;
+
+		while (n < info.frames && M4A_HEAD_SIZE + sum + sizes[n] <= q) {
+			sum += sizes[n++];
+		}
+		info.frames = n;
+		info.data_bytes = q > M4A_HEAD_SIZE ? q - M4A_HEAD_SIZE : 0;
+		ok = true;
+		printf("HBOX REC m4a closed after a write error: %lu frames\n", (unsigned long)n);
+	}
 
 	uint32_t mdat = m4a_mdat_size(&info);
 	uint8_t be[4] = {mdat >> 24, mdat >> 16, mdat >> 8, mdat};

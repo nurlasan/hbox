@@ -92,15 +92,17 @@ def register(imei: str, mac: str, fw: str, now: float | None = None) -> str | No
         return None
 
 
-def approve(imei: str, name: str):
-    """Принять заявку под именем: новое устройство или прежнее с этим IMEI (новый токен)."""
+def approve(imei: str, name: str, replace: bool = False):
+    """Принять заявку под именем: новое устройство или прежнее с этим IMEI (новый токен).
+    replace — занять имя другой платы (замена платы или модема): настройки, записи и ссылка потока остаются,
+    у старой платы токен перестаёт работать."""
     with _lock:
         regs, devs = requests(), load()
         r = regs.get(imei)
         if not r:
             raise ValueError("нет заявки")
-        if name in devs and devs[name].get("imei") != imei:
-            raise ValueError(f"{name} уже есть")
+        if name in devs and devs[name].get("imei") != imei and not replace:
+            raise ValueError(f"{name} уже есть — чтобы новая плата заменила его, отметьте «заменить»")
         d = devs.get(name) or dict(DEFAULT)
         d.update(token=secrets.token_hex(16), imei=imei, mac=r["mac"])
         devs[name] = d
@@ -183,8 +185,8 @@ def remove(dev: str):
             save(devs)
 
 
-def report(dev: str, status: dict):
-    """Состояние, которое устройство прислало с запросом настроек."""
+def report(dev: str, status: dict, pushed: dict | None = None):
+    """Состояние, которое устройство прислало с запросом настроек; pushed — ход выдачи на приёмник (push.py)."""
     from . import hours
     with _lock:
         devs = load()
@@ -194,6 +196,8 @@ def report(dev: str, status: dict):
             d["boots"] = (d.get("boots", []) + [boot])[-BOOTS_KEPT:]
         d["seen"] = int(time.time())
         d["status"] = status
+        if pushed and (d.get("push") or {}).get("id") == pushed["id"]:
+            d["push_status"] = pushed
         save(devs)
 
 
