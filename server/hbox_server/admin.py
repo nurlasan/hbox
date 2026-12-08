@@ -21,7 +21,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from starlette.routing import Route
 
-from . import devices, hours, stream
+from . import devices, hours, login, stream
 
 log = logging.getLogger("hbox")
 
@@ -213,6 +213,8 @@ padding:8px 10px;font-size:13px}
 .strip i{position:absolute;top:0;bottom:0}
 table.hours td{vertical-align:middle;white-space:nowrap} table.hours td.why{white-space:normal}
 .scroll{overflow-x:auto}
+.btn{display:inline-block;padding:10px 18px;border-radius:8px;background:var(--accent);color:#fff;font-weight:600;
+text-decoration:none}
 """
 
 
@@ -223,6 +225,10 @@ def _core():
 
 
 def _authorized(request: Request) -> bool:
+    return login.user(request) is not None or _password_ok(request)
+
+
+def _password_ok(request: Request) -> bool:
     password = os.environ.get("HBOX_ADMIN_PASSWORD", "")
     auth = request.headers.get("authorization", "")
     if not password or not auth.startswith("Basic "):
@@ -243,6 +249,9 @@ def _same_origin(request: Request) -> bool:
 def guarded(handler):
     async def wrapper(request: Request):
         if not _authorized(request):
+            # с Google — на страницу входа; пароль (Basic) остаётся запасным: ?pw=1
+            if login.enabled() and request.method == "GET" and not request.query_params.get("pw"):
+                return RedirectResponse(f"{BASE}/login", 303)
             return Response("Нужен вход", 401, {"WWW-Authenticate": 'Basic realm="Hbox"'})
         if request.method == "POST" and not _same_origin(request):
             return Response("Чужая страница", 403)
@@ -499,7 +508,9 @@ async def index(request: Request):
     now = time.time()
     cards = "".join(device_card(dev, d, now) for dev, d in sorted(devs.items()))
     body = (
-        "<h1>Hbox — устройства</h1>"
+        (f'<p class="small muted" style="float:right">{esc(login.user(request))} · '
+         f'<a href="{BASE}/logout">выйти</a></p>' if login.user(request) else "")
+        + "<h1>Hbox — устройства</h1>"
         f"{register_box(devs, now)}"
         f'<div class="grid">{cards}</div>'
         f'<form class="box" method="post" action="{BASE}/add">Новое устройство: '
@@ -865,6 +876,10 @@ async def file(request: Request):
 
 routes = [
     Route("/", index),
+    Route("/login", login.login_page),
+    Route("/login/google", login.login),
+    Route("/auth", login.callback),
+    Route("/logout", login.logout),
     Route("/add", add, methods=["POST"]),
     Route("/approve", approve, methods=["POST"]),
     Route("/reject", reject, methods=["POST"]),

@@ -709,3 +709,46 @@ def test_archive_api(site):
     assert st["firmware"] == "abc" and st["last_file_on_server"] == "2026-11-10T09:30:00Z"
     # живой поток по-прежнему по /stream/<бокс>.mp3 (досылаемый кусок 11:00 свежий — бокс в эфире)
     assert site.head("/hbox/v1/stream/cafe-1.mp3", headers=key).status_code == 200
+
+
+def test_google_login(site, monkeypatch):
+    """Вход через Google: только адреса из списка; пароль остаётся запасным."""
+    from hbox_server import login
+    monkeypatch.setenv("HBOX_GOOGLE_CLIENT_ID", "cid")
+    monkeypatch.setenv("HBOX_GOOGLE_CLIENT_SECRET", "sec")
+    monkeypatch.setenv("HBOX_SESSION_KEY", "k" * 32)
+    monkeypatch.setenv("HBOX_ADMIN_EMAILS", "boss@example.com, ops@example.com")
+    claims = {"aud": "cid", "iss": "https://accounts.google.com", "exp": time.time() + 600,
+              "email_verified": True, "email": "Boss@example.com"}
+    monkeypatch.setattr(login, "exchange", lambda code: dict(claims))
+    site.base_url = "https://testserver"  # cookie входа — только по HTTPS
+    site.cookies.clear()
+    r = site.get("/hbox/admin/", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/hbox/admin/login"
+    assert "Войти через Google" in site.get("/hbox/admin/login").text
+    r = site.get("/hbox/admin/login/google", follow_redirects=False)
+    assert r.headers["location"].startswith(login.AUTH_URL) and "client_id=cid" in r.headers["location"]
+    state = r.cookies["hbox_login_state"]
+    # чужой state — отказ
+    assert "не удался" in site.get("/hbox/admin/auth", params={"code": "c", "state": "x"}).text
+    r = site.get("/hbox/admin/auth", params={"code": "c", "state": state}, follow_redirects=False)
+    assert r.status_code == 303
+    page = site.get("/hbox/admin/").text
+    assert "Hbox — устройства" in page and "boss@example.com" in page
+    assert site.post("/hbox/admin/device/cafe-1/skip", headers=SITE, follow_redirects=False).status_code == 303
+    # подделанная cookie — снова вход
+    site.cookies.clear()
+    site.cookies.set("hbox_session", "boss@example.com|9999999999|00")
+    assert site.get("/hbox/admin/", follow_redirects=False).status_code == 303
+    # адреса нет в списке
+    site.cookies.clear()
+    claims["email"] = "evil@example.com"
+    r = site.get("/hbox/admin/login/google", follow_redirects=False)
+    page = site.get("/hbox/admin/auth", params={"code": "c", "state": r.cookies["hbox_login_state"]}).text
+    assert "нет доступа" in page
+    assert site.get("/hbox/admin/", follow_redirects=False).status_code == 303
+    # пароль по-прежнему работает
+    assert site.get("/hbox/admin/", auth=ADMIN).status_code == 200
+    # выход
+    site.get("/hbox/admin/logout")
+    assert site.get("/hbox/admin/", follow_redirects=False).status_code == 303
