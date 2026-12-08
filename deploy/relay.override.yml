@@ -1,0 +1,9 @@
+# Только для старого сервера 178.104.149.56: nginx передаёт платы на новый сервер (deploy/nginx-relay.conf).
+#   docker compose -p hbox -f docker-compose.yml -f deploy/relay.override.yml up -d --no-deps proxy
+services:
+  proxy:
+    volumes:
+      - ./deploy/nginx-relay.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./deploy/tls/server.crt:/etc/nginx/tls/server.crt:ro
+      - ./deploy/tls/server.key:/etc/nginx/tls/server.key:ro
+      - ./deploy/tls/ca.crt:/etc/nginx/tls/ca.crt:ro

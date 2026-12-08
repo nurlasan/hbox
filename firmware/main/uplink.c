@@ -40,7 +40,7 @@ static const struct route {
 	const char *name;
 	const char *api; /* начало пути API */
 } routes[] = {
-	{"178.104.149.56", 18443, 1, "direct", "/hbox/v1"},
+	{"5.222.76.197", 18443, 1, "direct", "/hbox/v1"},
 	{"hbox.fabtech.uz", 443, 2, "cf", "/hbox/v1"},
 };
 #define ROUTE_FAILS 3 /* столько неудачных соединений подряд — пробуем другой путь */

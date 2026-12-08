@@ -70,8 +70,10 @@ gh run download -R nurlasan/hbox -n hbox-firmware -D <папка>
 
 Windows-утилиты — `pcclient/` (esp_flash.bat, bench.bat, net.bat).
 
-Сервер (`server/`, протокол — `docs/protocol.md`) — на Hetzner 178.104.149.56 рядом с другими проектами,
-снаружи только порт 18443 (nginx `deploy/nginx.conf`). Ключи TLS — `deploy/tls/`, токены — `.env`.
+Сервер (`server/`, протокол — `docs/protocol.md`) — на своём сервере 5.222.76.197 (Hetzner hel1,
+`ssh hbox-kt`, только через Tailscale), снаружи только порт 18443 (nginx `deploy/nginx.conf`) и Cloudflare-тоннель
+hbox.fabtech.uz. Ключи TLS — `deploy/tls/`, токены — `.env`. Старый адрес 178.104.149.56:18443 лишь пересылает
+платы со старой прошивкой на новый сервер (`deploy/nginx-relay.conf`, `deploy/relay.override.yml`).
 
 ```bash
 docker build -t hbox-server:dev server && docker run --rm hbox-server:dev python -m pytest -q   # тесты
