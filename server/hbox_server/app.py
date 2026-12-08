@@ -37,7 +37,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route
 
-from . import admin, archive, devices, push, stream
+from . import admin, archive, devices, project, push, stream
 
 log = logging.getLogger("hbox")
 
@@ -448,6 +448,9 @@ app = Starlette(
         Route("/sim", lambda request: FileResponse(STATIC / "sim.html", headers={"Cache-Control": "no-store"})),
         Route("/sim/lame.min.js", lambda request: FileResponse(STATIC / "lame.min.js",
                                                                  headers={"Cache-Control": "max-age=86400"})),
+        # страница проекта (за входом) и политика конфиденциальности (открыта — для Google)
+        Route("/task", lambda request: RedirectResponse(admin.BASE + "/task")),
+        Route("/privacy", project.privacy),
         # https://hbox.fabtech.uz/ — сразу на сайт
         Route("/", lambda request: RedirectResponse(admin.BASE + "/")),
     ],

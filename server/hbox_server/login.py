@@ -76,13 +76,25 @@ def user(request: Request) -> str | None:
     return email if email in allowed() else None
 
 
+NEXT_COOKIE = "hbox_login_next"
+
+
+def _next(request: Request) -> str:
+    """куда вернуть после входа: только страницы сайта"""
+    from .admin import BASE
+
+    n = request.query_params.get("next", "")
+    return n if n.startswith(BASE + "/") and "//" not in n and "\\" not in n else BASE + "/"
+
+
 async def login_page(request: Request):
     from .admin import BASE, page
 
     if not enabled():
         return RedirectResponse(f"{BASE}/", 303)
     return page("Hbox — вход", f'<div class="box" style="max-width:360px;margin:60px auto;text-align:center">'
-                f'<h1>Hbox</h1><p><a class="btn" href="{BASE}/login/google">Войти через Google</a></p>'
+                f'<h1>Hbox</h1><p><a class="btn" href="{BASE}/login/google?next={urllib.parse.quote(_next(request))}">'
+                f"Войти через Google</a></p>"
                 f'<p class="muted small"><a href="{BASE}/?pw=1">войти по паролю</a></p></div>')
 
 
@@ -95,6 +107,8 @@ async def login(request: Request):
                                 "prompt": "select_account"})
     r = RedirectResponse(f"{AUTH_URL}?{q}", 303)
     r.set_cookie(STATE_COOKIE, state, max_age=600, path="/hbox/admin", httponly=True, secure=True, samesite="lax")
+    r.set_cookie(NEXT_COOKIE, _next(request), max_age=600, path="/hbox/admin", httponly=True, secure=True,
+                 samesite="lax")
     return r
 
 
@@ -137,7 +151,9 @@ async def callback(request: Request):
         return _fail(f"У {email} нет доступа к сайту Hbox.")
     from .admin import BASE
 
-    r = RedirectResponse(f"{BASE}/", 303)
+    nxt = request.cookies.get(NEXT_COOKIE, "")
+    r = RedirectResponse(nxt if nxt.startswith(BASE + "/") and "//" not in nxt else f"{BASE}/", 303)
+    r.delete_cookie(NEXT_COOKIE, path="/hbox/admin")
     r.set_cookie(COOKIE, _sign(f"{email}|{int(time.time()) + SESSION_S}"), max_age=SESSION_S, path="/hbox/admin",
                  httponly=True, secure=True, samesite="lax")
     r.delete_cookie(STATE_COOKIE, path="/hbox/admin")

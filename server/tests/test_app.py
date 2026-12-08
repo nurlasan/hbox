@@ -723,16 +723,17 @@ def test_google_login(site, monkeypatch):
     monkeypatch.setattr(login, "exchange", lambda code: dict(claims))
     site.base_url = "https://testserver"  # cookie входа — только по HTTPS
     site.cookies.clear()
-    r = site.get("/hbox/admin/", follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"] == "/hbox/admin/login"
+    r = site.get("/hbox/admin/task", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/hbox/admin/login?next=/hbox/admin/task"
+    assert "next=/hbox/admin/task" in site.get(r.headers["location"]).text
     assert "Войти через Google" in site.get("/hbox/admin/login").text
-    r = site.get("/hbox/admin/login/google", follow_redirects=False)
+    r = site.get("/hbox/admin/login/google", params={"next": "/hbox/admin/task"}, follow_redirects=False)
     assert r.headers["location"].startswith(login.AUTH_URL) and "client_id=cid" in r.headers["location"]
     state = r.cookies["hbox_login_state"]
     # чужой state — отказ
     assert "не удался" in site.get("/hbox/admin/auth", params={"code": "c", "state": "x"}).text
     r = site.get("/hbox/admin/auth", params={"code": "c", "state": state}, follow_redirects=False)
-    assert r.status_code == 303
+    assert r.status_code == 303 and r.headers["location"] == "/hbox/admin/task"
     page = site.get("/hbox/admin/").text
     assert "Hbox — устройства" in page and "boss@example.com" in page
     assert site.post("/hbox/admin/device/cafe-1/skip", headers=SITE, follow_redirects=False).status_code == 303
@@ -752,3 +753,15 @@ def test_google_login(site, monkeypatch):
     # выход
     site.get("/hbox/admin/logout")
     assert site.get("/hbox/admin/", follow_redirects=False).status_code == 303
+
+
+def test_project_and_privacy(site):
+    """Страница проекта — за входом, с .md; политика конфиденциальности — открыта."""
+    assert site.get("/task", follow_redirects=False).headers["location"] == "/hbox/admin/task"
+    assert site.get("/hbox/admin/task").status_code == 401
+    page = site.get("/hbox/admin/task", auth=ADMIN).text
+    assert "Hbox — проект" in page and "<svg" in page and "Платы сейчас" in page and "<table>" in page
+    md = site.get("/hbox/admin/task.md", auth=ADMIN)
+    assert md.text.startswith("# Hbox") and "attachment" in md.headers["content-disposition"]
+    r = site.get("/privacy")
+    assert r.status_code == 200 and "Privacy Policy" in r.text and "{contact" not in r.text

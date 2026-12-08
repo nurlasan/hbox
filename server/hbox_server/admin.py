@@ -12,6 +12,7 @@ import os
 import re
 import secrets
 import time
+import urllib.parse
 import urllib.request
 import zlib
 from datetime import datetime
@@ -21,7 +22,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from starlette.routing import Route
 
-from . import devices, hours, login, stream
+from . import devices, hours, login, project, stream
 
 log = logging.getLogger("hbox")
 
@@ -251,7 +252,7 @@ def guarded(handler):
         if not _authorized(request):
             # с Google — на страницу входа; пароль (Basic) остаётся запасным: ?pw=1
             if login.enabled() and request.method == "GET" and not request.query_params.get("pw"):
-                return RedirectResponse(f"{BASE}/login", 303)
+                return RedirectResponse(f"{BASE}/login?next={urllib.parse.quote(request.url.path)}", 303)
             return Response("Нужен вход", 401, {"WWW-Authenticate": 'Basic realm="Hbox"'})
         if request.method == "POST" and not _same_origin(request):
             return Response("Чужая страница", 403)
@@ -880,6 +881,8 @@ routes = [
     Route("/login/google", login.login),
     Route("/auth", login.callback),
     Route("/logout", login.logout),
+    Route("/task", guarded(project.task)),
+    Route("/task.md", guarded(project.task_md)),
     Route("/add", add, methods=["POST"]),
     Route("/approve", approve, methods=["POST"]),
     Route("/reject", reject, methods=["POST"]),
