@@ -575,19 +575,33 @@ size_t modem_sock_recv(void *buf, size_t len, int timeout_ms)
 				err = modem_at("AT+CCHRECV=0", NULL, NULL, 5000); /* всё, что есть */
 			}
 			if (err != ESP_OK) {
-				if (simcom) {
-					sock_unread = 0; /* ERROR — в буфере пусто */
+				if (!simcom) {
+					break;
 				}
-				break;
+				sock_unread = 0; /* ERROR — в буфере пусто */
+				continue;
 			}
 			size_t got = (rx_head + SOCK_RX - rx_tail) % SOCK_RX - before;
 
-			if (rx_head == rx_tail || (simcom && got < SIM_CHUNK)) {
-				sock_unread = 0; /* модем говорит, что читать нечего; A7670C отдал меньше — всё */
+			/* пусто — только когда модем ничего не отдал. У A7670C кусок меньше SIM_CHUNK ещё не
+			 * значит «всё»: пока читали, могло прийти ещё, а RECV EVENT он шлёт, только если буфер
+			 * был пуст, — иначе ждали бы до таймаута (обновление по воздуху рвалось на 32 КБ) */
+			if (rx_head == rx_tail || (simcom && !got)) {
+				sock_unread = 0;
 			}
 			continue;
 		}
-		if (sock_closed || read_line(line, until) != ESP_OK) {
+		if (sock_closed) {
+			break;
+		}
+		/* A7670C: RECV EVENT мог и не прийти — раз в 300 мс заглядываем в буфер модема сами */
+		int64_t step = simcom && until - esp_timer_get_time() > 300000 ? esp_timer_get_time() + 300000 : until;
+
+		if (read_line(line, step) != ESP_OK) {
+			if (simcom && esp_timer_get_time() < until) {
+				sock_unread = 1;
+				continue;
+			}
 			break;
 		}
 	}
