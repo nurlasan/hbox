@@ -267,6 +267,9 @@ typedef bool (*http_sink)(const uint8_t *data, size_t len, void *ctx);
 /* esp_timer отправки последнего запроса и прихода заголовков ответа — для часов;
  * contact_us — последний ответ сервера — для перезапуска модема */
 static int64_t req_us, ans_us, contact_us;
+/* последний раз очередь продвинулась (сервер принял кусок файла) или была пуста — см. STALL_US */
+static int64_t progress_us;
+static int stalls; /* перезапусков модема подряд из-за стоящей очереди */
 
 static int http_ex(const char *method, const char *path, struct store_file *f, uint32_t body_off,
 		   uint32_t body_len, http_sink sink, void *ctx)
@@ -1148,6 +1151,10 @@ static bool send_file(struct store_file *f, const struct store_info *info, int t
 			return false;
 		}
 		size += len;
+		if (to == TO_SERVER) {
+			progress_us = esp_timer_get_time();
+			stalls = 0;
+		}
 		crc = upto;
 		/* новая прошивка — прервать файл (докачается после), обновиться; между кусками — живой звук;
 		 * выдачу на приёмник отменили или заменили — бросить */
@@ -1256,6 +1263,10 @@ static int push_step(void)
 /* Сторож: сервер молчит столько (перезапуски модема не помогли или задача отправки где-то застряла) —
  * перезагружаем ESP. Раньше в таком случае помогало только выключить питание (hbox-b3m). */
 #define STUCK_RESTART_US (30LL * 60 * 1000000)
+/* Сервер отвечает, а очередь стоит: связь есть, но данные почти не идут (hbox-3 10.12: <1 КБ/с,
+ * обрывы и откаты по кругу 6 ч) — перезапуск модема; не помогло STALL_TRIES раз — перезагрузка ESP. */
+#define STALL_US (30LL * 60 * 1000000)
+#define STALL_TRIES 2
 
 static void watchdog(void *arg)
 {
@@ -1380,7 +1391,27 @@ static void task(void *arg)
 		if (!f || !file_name(&info, name, sizeof(name))) {
 			/* нечего слать или ещё нет времени/канала для имени файла */
 			set_state("idle");
+			progress_us = esp_timer_get_time();
 			vTaskDelay(pdMS_TO_TICKS(2000));
+			continue;
+		}
+		/* очередь стоит при живом сервере — перезапуск модема, затем ESP */
+		int64_t now_us = esp_timer_get_time();
+
+		if (!progress_us) {
+			progress_us = now_us;
+		}
+		if (now_us - progress_us >= STALL_US) {
+			if (++stalls > STALL_TRIES) {
+				printf("HBOX UP queue stalled, modem reboots did not help: restarting ESP\n");
+				esp_restart();
+			}
+			printf("HBOX UP queue stalled for %lld min: modem reboot %d\n",
+			       (long long)((now_us - progress_us) / 60000000), stalls);
+			modem_at("AT+CFUN=1,1", NULL, NULL, 5000);
+			vTaskDelay(pdMS_TO_TICKS(15000));
+			progress_us = esp_timer_get_time();
+			ready = false;
 			continue;
 		}
 		if (!upload) {
