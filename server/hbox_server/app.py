@@ -310,6 +310,14 @@ async def config(request: Request):
         answer["recheck"] = min(recheck, push.RECHECK)
     if d.get("route") in devices.ROUTES:
         answer["route"] = d["route"]
+    # перезагрузка с сайта (модем и ESP): бокс после неё сообщает rebooted=<id>
+    rb = d.get("reboot")
+    if rb and request.query_params.get("rebooted") == rb["id"]:
+        devices.update(dev, reboot=None, reboot_done={"id": rb["id"], "at": int(time.time())})
+        log.info("%s: rebooted by the site", dev)
+    elif rb:
+        answer["reboot"] = rb["id"]
+        answer["recheck"] = min(answer["recheck"], 60)
     # форматирование карты с сайта: бокс сообщает sd_fmt=<id> с карты, когда сделал
     fmt = d.get("format_sd")
     if fmt and request.query_params.get("sd_fmt") == fmt["id"]:

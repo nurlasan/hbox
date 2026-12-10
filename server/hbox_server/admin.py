@@ -742,6 +742,18 @@ def danger_box(dev: str, d: dict) -> str:
                   "</form>")
     if done:
         fstate += f'<p class="muted">Отформатирована {local(done["at"])}</p>'
+    rb, rb_done = d.get("reboot"), d.get("reboot_done")
+    if rb:
+        fstate += (f'<p>Перезагрузка ждёт бокс (команда {local(rb["at"])}). '
+                   f'<form method="post" action="{act}/reboot/off" style="display:inline"><button>Отменить</button>'
+                   "</form></p>")
+    else:
+        fstate += (f'<form method="post" action="{act}/reboot" onsubmit="return confirm(\'Перезагрузить '
+                   f'{esc(dev)} вместе с модемом? Запись прервётся на ~1 минуту.\')"><button>Перезагрузить бокс'
+                   '</button> <span class="muted">модем и плата; помогает, когда связь есть, а файлы не идут</span>'
+                   "</form>")
+    if rb_done:
+        fstate += f'<p class="muted">Перезагружен с сайта {local(rb_done["at"])}</p>'
     return (f'<div class="box"><h2>Обслуживание</h2>{fstate}'
             f'<form method="post" action="{act}/delete" onsubmit="return confirm(\'Удалить {esc(dev)} с сайта? '
             'Токен платы перестанет работать; записи на сервере останутся.\')"><button>Удалить устройство</button> '
@@ -764,6 +776,24 @@ async def format_sd_off(request: Request):
     if dev not in devices.load():
         return Response("Нет такого устройства", 404)
     devices.update(dev, format_sd=None)
+    return RedirectResponse(f"{BASE}/device/{dev}?tab=settings", 303)
+
+
+@guarded
+async def reboot(request: Request):
+    dev = request.path_params["dev"]
+    if dev not in devices.load():
+        return Response("Нет такого устройства", 404)
+    devices.update(dev, reboot={"id": secrets.token_hex(4), "at": int(time.time())})
+    return RedirectResponse(f"{BASE}/device/{dev}?tab=settings", 303)
+
+
+@guarded
+async def reboot_off(request: Request):
+    dev = request.path_params["dev"]
+    if dev not in devices.load():
+        return Response("Нет такого устройства", 404)
+    devices.update(dev, reboot=None)
     return RedirectResponse(f"{BASE}/device/{dev}?tab=settings", 303)
 
 
@@ -893,6 +923,8 @@ routes = [
     Route("/device/{dev}/format", format_sd, methods=["POST"]),
     Route("/device/{dev}/format/off", format_sd_off, methods=["POST"]),
     Route("/device/{dev}/delete", delete_device, methods=["POST"]),
+    Route("/device/{dev}/reboot", reboot, methods=["POST"]),
+    Route("/device/{dev}/reboot/off", reboot_off, methods=["POST"]),
     Route("/device/{dev}/stream", stream_on, methods=["POST"]),
     Route("/device/{dev}/stream/off", stream_off, methods=["POST"]),
     Route("/token/{dev}.bat", token_bat),

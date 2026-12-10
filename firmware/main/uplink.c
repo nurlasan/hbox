@@ -7,6 +7,7 @@
 #include <string.h>
 #include <time.h>
 #include <esp_app_desc.h>
+#include <esp_attr.h>
 #include <esp_heap_caps.h>
 #include <esp_mac.h>
 #include <esp_ota_ops.h>
@@ -447,6 +448,13 @@ static struct {
 static int64_t ota_retry_at;
 /* форматирование карты с сайта: id команды (due) и id с карты (что уже сделано) */
 static char fmt_due[12], fmt_done[12];
+/* перезагрузка с сайта (модем и ESP): id команды переживает перезагрузку — сервер по нему её снимет */
+#define REBOOT_MAGIC 0x48425242 /* "HBRB" */
+static RTC_NOINIT_ATTR struct {
+	uint32_t magic;
+	char id[12];
+} reboot_done;
+static char reboot_due[12];
 static bool fmt_read;
 /* версия, которая не запустилась и откатилась загрузчиком, — её не ставим снова */
 static char fw_bad[33];
@@ -734,6 +742,11 @@ static int fetch_config(void)
 
 		snprintf(path + n, sizeof(path) - n, "&panic=%s", panic_last());
 	}
+	if (reboot_done.magic == REBOOT_MAGIC && reboot_done.id[sizeof(reboot_done.id) - 1] == '\0') {
+		size_t n = strlen(path);
+
+		snprintf(path + n, sizeof(path) - n, "&rebooted=%s", reboot_done.id);
+	}
 	if (fmt_done[0]) {
 		size_t n = strlen(path);
 
@@ -790,6 +803,10 @@ static int fetch_config(void)
 		printf("HBOX UP archive on server %s\n", upload ? "on" : "off");
 	}
 	push_check();
+	if (!json_str("reboot", reboot_due, sizeof(reboot_due)) ||
+	    (reboot_done.magic == REBOOT_MAGIC && !strcmp(reboot_due, reboot_done.id))) {
+		reboot_due[0] = '\0';
+	}
 	if (!json_str("format_sd", fmt_due, sizeof(fmt_due)) || !strcmp(fmt_due, fmt_done)) {
 		fmt_due[0] = '\0';
 	}
@@ -1353,6 +1370,16 @@ static void task(void *arg)
 		if (ota.due) {
 			ota_run(); /* вернулась — не вышло, следующая попытка через OTA_RETRY_US */
 			continue;
+		}
+		if (reboot_due[0]) {
+			/* перезагрузка с сайта: сначала модем (перезагрузка ESP его не трогает), потом ESP */
+			printf("HBOX UP reboot by server (%s): modem and ESP\n", reboot_due);
+			url_safe(reboot_due);
+			strlcpy(reboot_done.id, reboot_due, sizeof(reboot_done.id));
+			reboot_done.magic = REBOOT_MAGIC;
+			modem_at("AT+CFUN=1,1", NULL, NULL, 5000);
+			vTaskDelay(pdMS_TO_TICKS(2000));
+			esp_restart();
 		}
 		if (fmt_due[0]) {
 			/* стереть карту по команде с сайта; на карте останется id — сервер по нему снимет команду */

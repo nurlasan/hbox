@@ -765,3 +765,17 @@ def test_project_and_privacy(site):
     assert md.text.startswith("# Hbox") and "attachment" in md.headers["content-disposition"]
     r = site.get("/privacy")
     assert r.status_code == 200 and "Privacy Policy" in r.text and "{contact" not in r.text
+
+
+def test_reboot_from_site(site):
+    """Перезагрузка с сайта: команда в /config, пока бокс не сообщит rebooted=<id>."""
+    site.post("/hbox/admin/device/cafe-1/reboot", headers=SITE, auth=ADMIN, follow_redirects=False)
+    rid = devices.load()["cafe-1"]["reboot"]["id"]
+    r = site.get("/hbox/v1/config", headers=AUTH).json()
+    assert r["reboot"] == rid and r["recheck"] <= 60
+    assert "Перезагрузка ждёт бокс" in site.get("/hbox/admin/device/cafe-1", params={"tab": "settings"},
+                                               auth=ADMIN).text
+    assert "reboot" not in site.get("/hbox/v1/config", params={"rebooted": rid}, headers=AUTH).json()
+    assert devices.load()["cafe-1"]["reboot_done"]["id"] == rid
+    assert "Перезагружен с сайта" in site.get("/hbox/admin/device/cafe-1", params={"tab": "settings"},
+                                              auth=ADMIN).text
