@@ -132,11 +132,12 @@ def firmware_box(dev: str, d: dict, rels: list[dict]) -> str:
             act = (f'<form method="post" action="{BASE}/device/{esc(dev)}/firmware" style="margin:0;display:inline">'
                    f'<input type="hidden" name="release" value="{esc(r["version"])}"><button>Установить</button></form>')
         if r.get("zip"):
-            act += f' <a class="small" href="{esc(r["zip"])}">zip для USB</a>'
+            act += f' <a class="small" href="{BASE}/firmware/{esc(r["version"])}.zip">zip для USB</a>'
         rows += (f'<tr><td><b>{esc(r["version"])}</b><div class="small">{esc(r["title"])}</div></td>'
                  f'<td class="small">{esc(when)}</td><td>{act}</td></tr>')
-    gh = (f'<h2>Сборки с GitHub</h2><table>{rows}</table>' if rows else
-          '<p class="muted">Сборки с GitHub не получены (нет связи с GitHub или ещё нет релизов).</p>')
+    why = f'<p class="bad">Список сборок не обновился: {esc(_releases_error)}.</p>' if _releases_error else ""
+    gh = why + (f'<h2>Сборки с GitHub</h2><table>{rows}</table>' if rows else
+                "" if why else '<p class="muted">На GitHub ещё нет сборок.</p>')
     return (f'<div class="box"><h2>Прошивка</h2><p>Сейчас: <b>{esc(cur or "?")}</b> · {state} {cancel}</p>{gh}'
             f'<details><summary class="small">или файл с компьютера</summary>'
             f'<form method="post" action="{BASE}/device/{esc(dev)}/firmware" enctype="multipart/form-data">'
@@ -625,11 +626,21 @@ async def device_save(request: Request):
 
 
 GITHUB_REPO = os.environ.get("HBOX_GITHUB_REPO", "nurlasan/hbox")
+GITHUB_API = "https://api.github.com/"
+ZIP_MAX = 8 << 20
+FW_RELEASE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 _releases: tuple[float, list] = (0.0, [])
+# почему список сборок не получен в последний раз (для сайта); пусто — получен
+_releases_error = ""
 
 
-def _get(url: str, limit: int) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "hbox-server", "Accept": "application/vnd.github+json"})
+def _get(url: str, limit: int, accept: str = "application/vnd.github+json") -> bytes:
+    """GET к GitHub. С HBOX_GITHUB_TOKEN видны и сборки закрытого репозитория (нужно право Contents: Read-only)."""
+    req = urllib.request.Request(url, headers={"User-Agent": "hbox-server", "Accept": accept})
+    token = os.environ.get("HBOX_GITHUB_TOKEN", "").strip()
+    if token and url.startswith(GITHUB_API):
+        # только на api.github.com: файл релиза отдаётся переадресацией на хранилище, токен туда не нужен
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(req, timeout=20) as r:
         data = r.read(limit + 1)
     if len(data) > limit:
@@ -637,9 +648,14 @@ def _get(url: str, limit: int) -> bytes:
     return data
 
 
+def _get_asset(url: str, limit: int) -> bytes:
+    """Файл релиза по адресу API (assets/<id>): так он доступен и в закрытом репозитории."""
+    return _get(url, limit, "application/octet-stream")
+
+
 async def releases() -> list[dict]:
     """Сборки прошивки с GitHub (релизы fw-<версия> с файлом hbox.bin), новые первыми; кэш 2 минуты."""
-    global _releases
+    global _releases, _releases_error
     if time.time() - _releases[0] < 120:
         return _releases[1]
     try:
@@ -650,11 +666,14 @@ async def releases() -> list[dict]:
             asset = next((a for a in r.get("assets", []) if a["name"] == "hbox.bin"), None)
             if asset and r["tag_name"].startswith("fw-"):
                 out.append({"version": r["tag_name"][3:], "title": r.get("name") or r["tag_name"],
-                            "date": r.get("published_at", ""), "url": asset["browser_download_url"],
-                            "zip": next((a["browser_download_url"] for a in r["assets"]
+                            "date": r.get("published_at", ""), "url": asset["url"],
+                            "zip": next((a["url"] for a in r["assets"]
                                          if a["name"].endswith(".zip")), None)})
-        _releases = (time.time(), out)
+        _releases, _releases_error = (time.time(), out), ""
     except (OSError, ValueError, KeyError) as e:
+        code = getattr(e, "code", None)
+        _releases_error = ("GitHub не пускает: проверьте HBOX_GITHUB_TOKEN (срок, доступ к репозиторию)"
+                           if code in (401, 403, 404) else "нет связи с GitHub")
         log.warning("github releases: %s", e)
         return _releases[1]
     return out
@@ -694,7 +713,7 @@ async def firmware_upload(request: Request):
         if not rel:
             return page("Ошибка", f"<p>Нет такой сборки на GitHub.</p>{back}")
         try:
-            blob = await asyncio.to_thread(_get, rel["url"], _core().FW_MAX)
+            blob = await asyncio.to_thread(_get_asset, rel["url"], _core().FW_MAX)
         except (OSError, ValueError) as e:
             return page("Ошибка", f"<p>Не скачалась с GitHub: {esc(e)}</p>{back}")
     else:
@@ -704,6 +723,22 @@ async def firmware_upload(request: Request):
     if err:
         return page("Ошибка", f"<p>{esc(err)}</p>{back}")
     return RedirectResponse(f"{BASE}/device/{dev}?msg=ota", 303)
+
+
+@guarded
+async def firmware_zip(request: Request):
+    """Архив сборки для прошивки по USB: через сайт, чтобы не нужен был доступ к репозиторию."""
+    version = request.path_params["version"]
+    rel = next((r for r in await releases() if r["version"] == version), None)
+    if not rel or not rel.get("zip") or not FW_RELEASE.match(version):
+        return Response("Нет такой сборки", 404)
+    try:
+        blob = await asyncio.to_thread(_get_asset, rel["zip"], ZIP_MAX)
+    except (OSError, ValueError) as e:
+        log.warning("github zip %s: %s", version, e)
+        return Response("Не скачалась с GitHub", 502)
+    return Response(blob, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="hbox-firmware-{version}.zip"'})
 
 
 @guarded
@@ -928,5 +963,6 @@ routes = [
     Route("/device/{dev}/stream", stream_on, methods=["POST"]),
     Route("/device/{dev}/stream/off", stream_off, methods=["POST"]),
     Route("/token/{dev}.bat", token_bat),
+    Route("/firmware/{version}.zip", firmware_zip),
     Route("/file/{dev}/{day}/{name}", file),
 ]

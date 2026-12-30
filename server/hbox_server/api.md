@@ -63,6 +63,7 @@ Hbox записывает звук в заведениях и отдаёт ег�
 | `HBOX_DEVICES` | боксы первого запуска; дальше действует `data/devices.json` |
 | `HBOX_ADMIN_PASSWORD`, `HBOX_ADMIN_EMAILS` | вход на сайт администратора |
 | `HBOX_GOOGLE_CLIENT_ID`, `HBOX_GOOGLE_CLIENT_SECRET`, `HBOX_SESSION_KEY` | вход через Google и сессии |
+| `HBOX_GITHUB_TOKEN` | чтение сборок прошивки из репозитория |
 
 ### Контейнеры и порты
 

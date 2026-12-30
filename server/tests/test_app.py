@@ -344,16 +344,62 @@ def fake_image(version: str, project: str = "hbox", size: int = 40_000) -> bytes
 def test_firmware_from_github(site, monkeypatch):
     blob = fake_image("fed1234")
     rel = {"version": "fed1234", "title": "fed1234: Clock fix", "date": "2026-11-12T09:00:00Z",
-           "url": "https://github.com/x/releases/download/fw-fed1234/hbox.bin", "zip": "https://x/z.zip"}
+           "url": "https://api.github.com/a/1", "zip": "https://api.github.com/a/2"}
     monkeypatch.setattr(admin, "_releases", (time.time(), [rel]))
-    monkeypatch.setattr(admin, "_get", lambda url, limit: blob if url == rel["url"] else b"")
+    monkeypatch.setattr(admin, "_get_asset", lambda url, limit: blob if url == rel["url"] else b"PKzip")
     page = site.get("/hbox/admin/device/cafe-1?tab=fw", auth=ADMIN).text
     assert "fed1234: Clock fix" in page and 'name="release" value="fed1234"' in page and "zip для USB" in page
+    assert 'href="/hbox/admin/firmware/fed1234.zip"' in page and "api.github.com" not in page
+    z = site.get("/hbox/admin/firmware/fed1234.zip", auth=ADMIN)
+    assert z.content == b"PKzip" and "hbox-firmware-fed1234.zip" in z.headers["content-disposition"]
+    assert site.get("/hbox/admin/firmware/fed1234.zip").status_code == 401
+    assert site.get("/hbox/admin/firmware/nope.zip", auth=ADMIN).status_code == 404
     r = site.post("/hbox/admin/device/cafe-1/firmware", data={"release": "fed1234"}, headers=SITE, auth=ADMIN,
                   follow_redirects=False)
     assert r.status_code == 303 and devices.load()["cafe-1"]["ota"]["version"] == "fed1234"
     bad = site.post("/hbox/admin/device/cafe-1/firmware", data={"release": "nope"}, headers=SITE, auth=ADMIN)
     assert "Нет такой сборки" in bad.text
+
+
+def test_github_token(site, monkeypatch):
+    """Токен уходит только на API GitHub и не уходит в хранилище, куда тот переадресует; отказ виден на сайте."""
+    import http.server
+    import threading
+
+    seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("Authorization"), self.headers.get("Accept")))
+            code = {"/api/asset": 302, "/store": 200}.get(self.path, 401)
+            self.send_response(code)
+            if code == 302:
+                self.send_header("Location", f"http://127.0.0.1:{port}/store")
+            self.end_headers()
+            if code == 200:
+                self.wfile.write(b"data")
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    port = srv.server_port
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        api = f"http://127.0.0.1:{port}/api/"
+        monkeypatch.setattr(admin, "GITHUB_API", api)
+        monkeypatch.setenv("HBOX_GITHUB_TOKEN", "tkn")
+        assert admin._get_asset(api + "asset", 100) == b"data"
+        assert seen == [("/api/asset", "Bearer tkn", "application/octet-stream"),
+                        ("/store", None, "application/octet-stream")]
+        real = admin._get
+        monkeypatch.setattr(admin, "_releases", (0.0, []))
+        monkeypatch.setattr(admin, "_releases_error", "")
+        monkeypatch.setattr(admin, "_get", lambda url, limit: real(api + "denied", limit))
+        page = site.get("/hbox/admin/device/cafe-1?tab=fw", auth=ADMIN).text
+        assert "проверьте HBOX_GITHUB_TOKEN" in page and "tkn" not in page
+    finally:
+        srv.shutdown()
 
 
 def test_api_under_cloudflare_prefix(client):
