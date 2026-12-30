@@ -767,6 +767,20 @@ def test_project_and_privacy(site):
     assert r.status_code == 200 and "Privacy Policy" in r.text and "{contact" not in r.text
 
 
+def test_api_docs(site):
+    """Документация для внешних систем открыта; ключей и токенов устройств в ней нет."""
+    devices.update("cafe-1", stream_key="secret-stream-key")
+    r = site.get("/hbox/api")
+    assert r.status_code == 200 and "<svg" in r.text and "<table>" in r.text and "<pre>" in r.text
+    assert "{diagram}" not in r.text and "```" not in r.text and r.headers["x-robots-tag"] == "noindex"
+    spec = site.get("/hbox/api/openapi.yaml")
+    assert spec.status_code == 200 and spec.text.startswith("openapi: 3.0.3")
+    md = site.get("/hbox/api/hbox-api.md")
+    assert md.text.startswith("# Hbox") and "{diagram}" not in md.text
+    for text in (r.text, spec.text, md.text):
+        assert "secret-stream-key" not in text and AUTH["Authorization"].removeprefix("Bearer ") not in text
+
+
 def test_reboot_from_site(site):
     """Перезагрузка с сайта: команда в /config, пока бокс не сообщит rebooted=<id>."""
     site.post("/hbox/admin/device/cafe-1/reboot", headers=SITE, auth=ADMIN, follow_redirects=False)

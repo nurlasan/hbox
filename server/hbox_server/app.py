@@ -37,7 +37,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route
 
-from . import admin, archive, devices, project, push, stream
+from . import admin, apidoc, archive, devices, project, push, stream
 
 log = logging.getLogger("hbox")
 
@@ -452,6 +452,10 @@ app = Starlette(
         Mount(CF_API_PREFIX, routes=API),
         Route("/hbox/speedtest", speedtest, methods=["POST"]),
         Mount("/hbox/admin", routes=admin.routes),
+        # документация для внешних систем (k0belek) — открыта, без секретов
+        Route("/hbox/api", apidoc.index),
+        Route("/hbox/api/openapi.yaml", apidoc.openapi),
+        Route("/hbox/api/hbox-api.md", apidoc.api_md),
         # симулятор бокса в браузере: микрофон ноутбука вместо платы (static/sim.html)
         Route("/sim", lambda request: FileResponse(STATIC / "sim.html", headers={"Cache-Control": "no-store"})),
         Route("/sim/lame.min.js", lambda request: FileResponse(STATIC / "lame.min.js",
