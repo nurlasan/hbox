@@ -1,0 +1,340 @@
+openapi: 3.0.3
+info:
+  title: Hbox API для внешних систем
+  version: "3b2ae80"
+  description: |
+    Живой поток, архив часов и состояние боксов Hbox. Всё время в UTC.
+    Ключ потока выдаётся отдельно на каждый бокс и открывает только его данные.
+    Пути для самих боксов (/files, /config, /register, /firmware, /push/ca) сюда не входят.
+servers:
+  - url: https://hbox.fabtech.uz/hbox/v1
+    description: Основной адрес, через Cloudflare
+  - url: https://5.222.76.197:18443/hbox/v1
+    description: Напрямую; сертификат выпущен внутренним Hbox CA, нужен ca.crt
+security:
+  - bearerKey: []
+  - queryKey: []
+tags:
+  - name: Поток
+  - name: Архив
+  - name: Состояние
+  - name: Push
+    description: Выдача с карты бокса на приёмник клиента. На реальных боксах пока не подтверждена.
+paths:
+  /stream/{box}:
+    parameters:
+      - $ref: "#/components/parameters/Box"
+    get:
+      tags: [Поток]
+      operationId: getLiveStream
+      summary: Живой поток MP3
+      description: |
+        Бесконечный ответ audio/mpeg в формате Icecast: MP3 моно 44,1 кГц.
+        Без новых данных соединение закрывается через 90 секунд, клиент должен переподключаться.
+        Тот же поток доступен по пути с окончанием .mp3: /stream/hbox-1.mp3.
+      parameters:
+        - name: Icy-MetaData
+          in: header
+          description: 1 — вставлять блоки метаданных Icecast через каждые icy-metaint байт
+          schema: {type: string, enum: ["1"]}
+      responses:
+        "200":
+          description: Поток идёт
+          headers:
+            icy-name: {description: Имя бокса, schema: {type: string}}
+            icy-br: {description: "Битрейт, кбит/с", schema: {type: string, example: "128"}}
+            icy-sr: {description: "Частота, Гц", schema: {type: string, example: "44100"}}
+            icy-channels: {description: Число каналов, schema: {type: string, example: "1"}}
+            icy-metaint: {description: "Только при Icy-MetaData: 1", schema: {type: string, example: "16000"}}
+          content:
+            audio/mpeg:
+              schema: {type: string, format: binary}
+        "401": {$ref: "#/components/responses/BadKey"}
+        "503": {$ref: "#/components/responses/NotStreaming"}
+    head:
+      tags: [Поток]
+      operationId: checkLiveStream
+      summary: Проверить, что бокс в эфире
+      description: Те же заголовки и коды, что у GET, без тела.
+      responses:
+        "200": {description: Бокс передаёт живой звук}
+        "401": {description: Неверный ключ}
+        "503": {description: Бокс сейчас не передаёт живой звук}
+  /stream/{box}/status:
+    parameters:
+      - $ref: "#/components/parameters/Box"
+    get:
+      tags: [Состояние]
+      operationId: getStatus
+      summary: Состояние бокса
+      responses:
+        "200":
+          description: Последнее известное состояние
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Status"}
+        "401": {$ref: "#/components/responses/BadKey"}
+  /stream/{box}/hours:
+    parameters:
+      - $ref: "#/components/parameters/Box"
+    get:
+      tags: [Архив]
+      operationId: listHours
+      summary: Часы на сервере и их готовность
+      description: Не больше 8 суток за запрос. Сервер хранит записи 7 дней.
+      parameters:
+        - name: from
+          in: query
+          description: Начало, ISO 8601. По умолчанию — за сутки до to. Округляется вниз до часа.
+          schema: {type: string}
+          example: "2026-12-30T08:00:00Z"
+        - name: to
+          in: query
+          description: Конец (не включается), ISO 8601. По умолчанию — сейчас.
+          schema: {type: string}
+          example: "2026-12-30T11:00:00Z"
+      responses:
+        "200":
+          description: Список часов по порядку
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Hours"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/BadKey"}
+  /stream/{box}/{hour}.mp3:
+    parameters:
+      - $ref: "#/components/parameters/Box"
+      - name: hour
+        in: path
+        required: true
+        description: Час по UTC, ГГГГММДДЧЧ
+        schema: {type: string, pattern: "^[0-9]{10}$"}
+        example: "2026123008"
+    get:
+      tags: [Архив]
+      operationId: getHour
+      summary: Запись часа
+      description: |
+        Все готовые файлы, начатые в этот час, подряд одним MP3.
+        Range не поддерживается: прерванную загрузку нужно начать заново.
+      responses:
+        "200":
+          description: MP3 часа
+          headers:
+            Content-Length: {description: Точный размер, schema: {type: integer}}
+            Content-Disposition: {schema: {type: string}}
+          content:
+            audio/mpeg:
+              schema: {type: string, format: binary}
+        "401": {$ref: "#/components/responses/BadKey"}
+        "404":
+          description: Готовой записи на сервере нет либо имя часа неверно (тогда поля state нет)
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/HourError"}
+              example: {error: not on server, state: sending}
+  /stream/{box}/push:
+    parameters:
+      - $ref: "#/components/parameters/Box"
+    post:
+      tags: [Push]
+      operationId: startPush
+      summary: Заказать выдачу на приёмник клиента
+      description: |
+        Новый запрос заменяет прежний. Нужны from и to, либо live, либо всё вместе.
+        Приёмник должен поддерживать протокол файлов Hbox (GET и PUT /files/<имя>).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PushRequest"}
+      responses:
+        "200":
+          description: Запрос принят, бокс получит его при следующем выходе на связь
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: {type: string, example: 3ebf0206}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/BadKey"}
+    get:
+      tags: [Push]
+      operationId: getPush
+      summary: Ход выдачи
+      responses:
+        "200":
+          description: Текущий запрос и его состояние
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PushState"}
+        "401": {$ref: "#/components/responses/BadKey"}
+    delete:
+      tags: [Push]
+      operationId: cancelPush
+      summary: Отменить выдачу
+      responses:
+        "200":
+          description: Отменено
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: {type: boolean}
+        "401": {$ref: "#/components/responses/BadKey"}
+components:
+  securitySchemes:
+    bearerKey:
+      type: http
+      scheme: bearer
+      description: "Ключ потока бокса: Authorization: Bearer <ключ>. Рекомендуемый способ."
+    queryKey:
+      type: apiKey
+      in: query
+      name: key
+      description: Тот же ключ в адресе, для плееров. Попадает в журналы запросов.
+  parameters:
+    Box:
+      name: box
+      in: path
+      required: true
+      description: Имя бокса
+      schema: {type: string}
+      example: hbox-1
+  responses:
+    BadKey:
+      description: Неверный или отозванный ключ либо такого бокса нет
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          example: {error: bad key}
+    BadRequest:
+      description: Неверные параметры
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    NotStreaming:
+      description: Бокс сейчас не передаёт живой звук, повторить через 30–60 секунд
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          example: {error: device is not streaming now}
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string, description: Текст для человека; опираться на код ответа}
+    HourState:
+      type: string
+      enum: [ready, sending, missing]
+      description: "ready — есть хотя бы один готовый файл; sending — файл принимается или час ещё пишется; missing — на сервере ничего нет"
+    HourError:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+        state: {type: string, enum: [sending, missing]}
+    Hours:
+      type: object
+      required: [archive, hours]
+      properties:
+        archive: {type: boolean, description: Хранит ли сервер записи этого бокса}
+        hours:
+          type: array
+          items:
+            type: object
+            required: [hour, state, files]
+            properties:
+              hour: {type: string, format: date-time}
+              state: {$ref: "#/components/schemas/HourState"}
+              files:
+                type: array
+                description: Час собран полностью, когда у всех файлов done = true
+                items: {$ref: "#/components/schemas/File"}
+    File:
+      type: object
+      required: [name, start, bytes, done]
+      properties:
+        name: {type: string, example: hbox-1_20261230_080000.mp3}
+        start: {type: string, format: date-time}
+        bytes: {type: integer}
+        done: {type: boolean, description: Файл принят целиком}
+    Status:
+      type: object
+      description: null — бокс не передал показатель
+      required: [device, online, seen, recording, signal_csq, operator, sd_free_mb, sd_total_mb, queue_files,
+                 queue_mb, dropped_files, audio_overflows, uptime_min, last_boot, firmware, last_file_on_server, archive]
+      properties:
+        device: {type: string}
+        online: {type: boolean, description: Бокс выходил на связь за последние 15 минут}
+        seen: {type: string, format: date-time, nullable: true, description: Последний выход на связь}
+        recording: {type: boolean, description: Писал ли бокс при последнем выходе на связь}
+        signal_csq: {type: integer, nullable: true, description: "Сигнал модема, 0–31; 99 — неизвестен"}
+        operator: {type: string, nullable: true}
+        sd_free_mb: {type: integer, nullable: true}
+        sd_total_mb: {type: integer, nullable: true}
+        queue_files: {type: integer, nullable: true, description: Файлов ждёт отправки}
+        queue_mb: {type: integer, nullable: true}
+        dropped_files: {type: integer, nullable: true}
+        audio_overflows: {type: integer, nullable: true}
+        uptime_min: {type: integer, nullable: true}
+        last_boot:
+          type: object
+          nullable: true
+          required: [at, reset]
+          properties:
+            at: {type: string, format: date-time}
+            reset: {type: integer, nullable: true, description: Код причины esp_reset_reason()}
+        firmware: {type: string, nullable: true}
+        last_file_on_server: {type: string, format: date-time, nullable: true}
+        archive: {type: boolean}
+    Time:
+      description: ISO 8601 или секунды Unix
+      oneOf:
+        - {type: string}
+        - {type: integer}
+    PushRequest:
+      type: object
+      required: [url, token]
+      properties:
+        url: {type: string, description: "https://хост[:порт][/путь]; без пути — /hbox/v1", example: "https://rx.example.kz:8443/hbox/v1"}
+        token: {type: string, pattern: "^[A-Za-z0-9._~-]{1,64}$", description: Токен приёмника}
+        from: {$ref: "#/components/schemas/Time"}
+        to: {$ref: "#/components/schemas/Time"}
+        live: {type: boolean, default: false, description: Передавать и живой звук}
+        ca: {type: string, maxLength: 4096, description: Один сертификат PEM; по умолчанию ISRG Root X1 (Let's Encrypt)}
+    PushState:
+      type: object
+      required: [request, status, seen]
+      properties:
+        request:
+          type: object
+          nullable: true
+          required: [id, host, port, path, from, to, live, created]
+          properties:
+            id: {type: string}
+            host: {type: string}
+            port: {type: integer}
+            path: {type: string}
+            from: {type: integer, description: Секунды Unix; 0 — не задано}
+            to: {type: integer, description: Секунды Unix; 0 — не задано}
+            live: {type: boolean}
+            created: {type: integer}
+        status:
+          type: object
+          nullable: true
+          description: null — бокс ещё не взял запрос
+          required: [id, state, at]
+          properties:
+            id: {type: string}
+            state: {type: string, enum: [run, live, done, fail]}
+            at: {type: integer}
+            files: {type: integer, description: Отдано файлов}
+            missing: {type: integer, description: Часов нет на карте}
+            err: {type: integer, description: Код ошибки}
+        seen: {type: integer, nullable: true, description: "Последний выход бокса на связь, секунды Unix"}
